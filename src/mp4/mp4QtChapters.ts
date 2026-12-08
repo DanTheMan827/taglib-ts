@@ -320,6 +320,8 @@ function buildChapterTrak(
   sampleSizes: number[],
   textDataOffset: offset_t,
   movieDuration: number,
+  movieTimescale: number,
+  leadMs: number,
 ): ByteVector {
   const count = chapters.length;
   const totalDuration = Math.round(durationMs * timescale / 1000.0);
@@ -430,9 +432,16 @@ function buildChapterTrak(
 
   // edts / elst (edit list)
   const elstData = new ByteVector();
-  elstData.append(ByteVector.fromUInt(1));             // entry count
-  elstData.append(ByteVector.fromUInt(movieDuration)); // segment duration
-  elstData.append(ByteVector.fromUInt(0));             // media time
+  const leadDuration = Math.round(leadMs * movieTimescale / 1000);
+  const emptyEdit = leadDuration > 0 && leadDuration < movieDuration;
+  elstData.append(ByteVector.fromUInt(emptyEdit ? 2 : 1));
+  if (emptyEdit) {
+    elstData.append(ByteVector.fromUInt(leadDuration));
+    elstData.append(ByteVector.fromUInt(0xffffffff)); // media time -1: empty edit
+    elstData.append(ByteVector.fromUInt(0x00010000));
+  }
+  elstData.append(ByteVector.fromUInt(emptyEdit ? movieDuration - leadDuration : movieDuration));
+  elstData.append(ByteVector.fromUInt(emptyEdit ? Math.round(leadMs * timescale / 1000) : 0));
   elstData.append(ByteVector.fromUInt(0x00010000));    // media rate 1.0
   const elst = renderFullBox("elst", 0, 0, elstData);
   const edts = renderAtom("edts", elst);
@@ -847,6 +856,7 @@ export class QtChapters extends Mp4ChapterHolder {
 
     let sampleIndex = 0;
     let currentTime = 0;
+    const fileLength = await stream.length();
 
     for (const entry of sttsEntries) {
       for (let s = 0; s < entry.sampleCount; s++) {
@@ -857,7 +867,13 @@ export class QtChapters extends Mp4ChapterHolder {
           sampleSize = sizeInfo.perSampleSizes[sampleIndex];
         }
 
-        const title = await readTextSample(stream, offsets[sampleIndex], sampleSize);
+        const offset = offsets[sampleIndex];
+        const nextOffset = offsets[sampleIndex + 1];
+        if (offset > fileLength || sampleSize > fileLength - offset ||
+          (nextOffset !== undefined && (nextOffset <= offset || sampleSize > nextOffset - offset))) {
+          return false;
+        }
+        const title = await readTextSample(stream, offset, sampleSize);
         const startTimeMs = Math.round(currentTime * 1000.0 / trackInfo.timescale);
         this._chapters.push({ title, startTime: startTimeMs });
 
@@ -918,7 +934,8 @@ export class QtChapters extends Mp4ChapterHolder {
     // QT chapter tracks always start at media time 0. If the first chapter has a
     // non-zero start time, prepend a dummy chapter at time 0 with an empty title.
     const workingChapters: Mp4Chapter[] = [...this._chapters];
-    if (workingChapters.length > 0 && workingChapters[0].startTime > 0) {
+    const leadMs = workingChapters[0]?.startTime ?? 0;
+    if (leadMs > 0) {
       workingChapters.unshift({ title: "", startTime: 0 });
     }
 
@@ -933,6 +950,7 @@ export class QtChapters extends Mp4ChapterHolder {
     // Two-pass build: first to measure size, then with correct stco offsets.
     const trakMeasure = buildChapterTrak(
       chapterTrackId, timescale, durationMs, workingChapters, sampleSizes, 0, movieInfo.duration,
+      movieInfo.timescale, leadMs,
     );
     const totalInsert = trefAtom.length + trakMeasure.length;
     // Text samples go inside an mdat atom at EOF; stco points past the 8-byte mdat header.
@@ -940,6 +958,7 @@ export class QtChapters extends Mp4ChapterHolder {
 
     const trakAtom = buildChapterTrak(
       chapterTrackId, timescale, durationMs, workingChapters, sampleSizes, textDataOffset, movieInfo.duration,
+      movieInfo.timescale, leadMs,
     );
 
     // Combined payload: tref (inside audio trak) + chapter trak (moov sibling)
