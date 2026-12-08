@@ -846,6 +846,7 @@ export class QtChapters extends Mp4ChapterHolder {
     const offsets = await resolveSampleOffsets(stream, chapterTrak, sizeInfo);
     if (offsets.length === 0) return false;
 
+    const fileLength = await stream.length();
     let sampleIndex = 0;
     let currentTime = 0;
 
@@ -858,7 +859,13 @@ export class QtChapters extends Mp4ChapterHolder {
           sampleSize = sizeInfo.perSampleSizes[sampleIndex];
         }
 
-        const title = await readTextSample(stream, offsets[sampleIndex], sampleSize);
+        const offset = offsets[sampleIndex];
+        const nextOffset = offsets[sampleIndex + 1];
+        if (offset < 0 || offset > fileLength || sampleSize > fileLength - offset ||
+          (nextOffset !== undefined && (nextOffset <= offset || sampleSize > nextOffset - offset))) {
+          return false;
+        }
+        const title = await readTextSample(stream, offset, sampleSize);
         const startTimeMs = Math.round(currentTime * 1000.0 / trackInfo.timescale);
         this._chapters.push({ title, startTime: startTimeMs });
 
