@@ -1121,10 +1121,10 @@ describe("Lazy MP4 chapter atom reuse", () => {
 });
 
 describe("QuickTime placeholder chapter edits", () => {
-  it.each([1000, 0])("covers the initial %i ms with the correct edit list", async (startTime) => {
+  it.each([1000, 0])("covers the initial %i ms with the correct edit list", async startTime => {
     // C++: TestMP4::testQTChapterListNonZeroFirstChapterEditList (upstream bdfeb82c).
     const { file, stream } = await openMutableMp4File("no-tags.m4a");
-    const chapters = [{title: "One", startTime}, {title: "Two", startTime: 2000}];
+    const chapters = [{ title: "One", startTime }, { title: "Two", startTime: 2000 }];
     file.setQtChapters(chapters);
     expect(await file.save()).toBe(true);
     const atoms = await Mp4Atoms.create(stream);

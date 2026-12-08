@@ -1307,7 +1307,7 @@ describe("Matroska element size widths", () => {
     }
   });
 
-  it.each([126, 127, 128, 16382, 16383, 16384])("round-trips a %i-byte title", async (length) => {
+  it.each([126, 127, 128, 16382, 16383, 16384])("round-trips a %i-byte title", async length => {
     // C++: TestMatroska::testSaveElementSizeAtLengthLimit in test_matroska.cpp (upstream ab3526af).
     const stream = new ByteVectorStream(readTestDataBV("no-tags.mka"));
     const file = await MatroskaFile.open(stream);
@@ -1370,5 +1370,5 @@ it("applies Matroska Audio defaults when sample rate and channels are omitted", 
   expect(offset).toBeGreaterThan(0);
   data.data.set(Uint8Array.of(0xec,0x84,0,0,0,0,0xec,0x81,0), offset + 2);
   const file = await MatroskaFile.open(new ByteVectorStream(data));
-  expect(file.audioProperties()).toMatchObject({sampleRate:8000,channels:1,codecName:"A_MPEG/L3"});
+  expect(file.audioProperties()).toMatchObject({ sampleRate:8000,channels:1,codecName:"A_MPEG/L3" });
 });

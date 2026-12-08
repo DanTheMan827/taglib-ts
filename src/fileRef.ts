@@ -207,10 +207,10 @@ export class FileRef {
    */
   private static async extensionHeaderMatches(format: string, stream: IOStream): Promise<boolean> {
     await stream.seek(0);
-    if (format === "ape-file") return (await import("./ape/apeFile.js")).ApeFile.isSupported(stream);
-    if (format === "mpc") return (await import("./mpc/mpcFile.js")).MpcFile.isSupported(stream);
-    if (format === "wavpack") return (await import("./wavpack/wavpackFile.js")).WavPackFile.isSupported(stream);
-    if (format === "trueaudio") return (await import("./trueaudio/trueAudioFile.js")).TrueAudioFile.isSupported(stream);
+    if (format === "ape-file") return await (await import("./ape/apeFile.js")).ApeFile.isSupported(stream);
+    if (format === "mpc") return await (await import("./mpc/mpcFile.js")).MpcFile.isSupported(stream);
+    if (format === "wavpack") return await (await import("./wavpack/wavpackFile.js")).WavPackFile.isSupported(stream);
+    if (format === "trueaudio") return await (await import("./trueaudio/trueAudioFile.js")).TrueAudioFile.isSupported(stream);
     if (!["mpeg", "wav", "aiff"].includes(format)) return true;
     let header = await stream.readBlock(24);
     if (format === "mpeg" && header.startsWith(Id3v2Header.fileIdentifier)) {

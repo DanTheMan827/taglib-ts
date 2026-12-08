@@ -78,7 +78,7 @@ function parseHeader(rawFrame: ByteVector, version = 4): Id3v2FrameHeader {
 }
 
 describe("ID3v2", () => {
-  it.each([0x20, 0])("reads iTunes v2.3 sort ID aliases padded with byte %s", async (pad) => {
+  it.each([0x20, 0])("reads iTunes v2.3 sort ID aliases padded with byte %s", async pad => {
     // TypeScript-only test. Native d6b32d8a read the same five compatibility values.
     const entries = [
       ["TSA", "TSOA", "Album"], ["TSP", "TSOP", "Artist"], ["TST", "TSOT", "Title"],
@@ -1546,7 +1546,7 @@ describe("ID3v2 properties spread over frames", () => {
   });
 });
 
-it.each([255, 256, 300])("renders at most 255 %i ID3v2 chapter references", (count) => {
+it.each([255, 256, 300])("renders at most 255 %i ID3v2 chapter references", count => {
   // C++: TestID3v2::testRenderTableOfContentsFrameWithManyChildren (upstream 747c6ca1).
   const frame = new TableOfContentsFrame(ByteVector.fromString("T"));
   frame.elementId = ByteVector.fromString("T");
@@ -1612,7 +1612,7 @@ it("continues at the next legitimate frame when the factory cannot read one fram
   const original = factory.createFrame.bind(factory);
   const spy = vi.spyOn(factory, "createFrame").mockImplementation((data, header, offset) =>
     data.mid(offset ?? 0, 4).toString() === "TALB"
-      ? {frame: null, size: 0}
+      ? { frame: null, size: 0 }
       : original(data, header, offset),
   );
   try {

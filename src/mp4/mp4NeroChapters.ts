@@ -267,7 +267,7 @@ export class NeroChapters extends Mp4ChapterHolder {
 
 /**
  * Creates a {@link NeroChapters} holder that is pre-loaded with the given
- * chapters and marked as modified.  Used by {@link Mp4File} when the caller
+ * chapters and marked as modified.  Used by the MP4 file handler when the caller
  * calls `setNeroChapters()` before ever reading.
  *
  * @internal

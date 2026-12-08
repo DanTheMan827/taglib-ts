@@ -594,7 +594,7 @@ describe("ASF ratings", () => {
 });
 
 describe("ASF single-value fields", () => {
-  it.each(["TITLE", "ARTIST", "COMMENT", "COPYRIGHT"])("reports values that %s cannot store", async (key) => {
+  it.each(["TITLE", "ARTIST", "COMMENT", "COPYRIGHT"])("reports values that %s cannot store", async key => {
     // C++: TestASF::testPropertiesMultipleValues in test_asf.cpp (upstream 55ceae49).
     const { file, stream } = await openAsfFileCopy("silence-1.wma");
     const props = new PropertyMap();

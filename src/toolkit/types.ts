@@ -2,7 +2,7 @@
  * @packageDocumentation Core type definitions and enumerations used throughout taglib-ts.
  */
 
-import { type IOStream } from "./ioStream";
+import { type IOStream } from "./ioStream.js";
 
 type _IOStream = IOStream; // Used for type imports to prevent eslint warnings.
 

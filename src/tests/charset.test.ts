@@ -37,14 +37,14 @@ describe("WAV INFO code pages", () => {
     expect(await wav.save()).toBe(true);
     const reopened = await WavFile.open(stream);
     expect(reopened.infoTag.title).toBe("Café");
-    const i = Array.from({length: reopened.chunkCount}, (_, n) => n).find(n => reopened.chunkName(n) === "CSET");
+    const i = Array.from({ length: reopened.chunkCount }, (_, n) => n).find(n => reopened.chunkName(n) === "CSET");
     expect(i).not.toBeUndefined();
     expect((await reopened.chunkData(i!)).data).toEqual(Uint8Array.of(0xe9, 0xfd, 0, 0, 0, 0, 0, 0));
     reopened.strip(WavTagTypes.Info);
     expect(await reopened.save()).toBe(true);
     const stripped = await WavFile.open(stream);
     expect(stripped.hasInfoTag).toBe(false);
-    expect(Array.from({length: stripped.chunkCount}, (_, n) => stripped.chunkName(n))).not.toContain("CSET");
+    expect(Array.from({ length: stripped.chunkCount }, (_, n) => stripped.chunkName(n))).not.toContain("CSET");
   });
 
   it("uses the first valid CSET even when it follows INFO", async () => {

@@ -742,7 +742,7 @@ async function removeQTChapterTrack(
   atoms: Mp4Atoms,
   moov: Mp4Atom,
   chapterTrak: Mp4Atom,
-  audioTrak: Mp4Atom,
+  _audioTrak: Mp4Atom,
 ): Promise<void> {
   // Identify the chapter mdat BEFORE removal (while stco is still valid).
   let chapterMdatOffset: offset_t = -1;

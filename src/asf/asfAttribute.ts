@@ -187,7 +187,7 @@ export class AsfAttribute {
   /**
    * Parse an attribute from an ASF file.
    * @param kind 0 = extended content descriptor, 1 = metadata, 2 = metadata library
-   * @param endOffset Exclusive object boundary, when parsing an ASF attribute list.
+   * The bounded overload also accepts the ASF object boundary.
    * @returns the attribute name, or null when it cannot fit within the supplied object.
    */
   async parse(file: File, kind?: number): Promise<string>;

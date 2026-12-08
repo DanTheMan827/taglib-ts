@@ -583,7 +583,7 @@ describe("Native AIFF text", () => {
     file.nativeTag.setFieldText("(c) ","Rights");
     expect(await file.save()).toBe(true);
     const reopened = await AiffFile.open(stream);
-    const indices = Array.from({length:reopened.chunkCount},(_,i)=>i);
+    const indices = Array.from({ length:reopened.chunkCount },(_,i)=>i);
     const name = indices.find(i=>reopened.chunkName(i)==="NAME")!;
     expect((await reopened.chunkData(name)).data).toEqual(Uint8Array.of(67,97,102,0x8e));
     expect(reopened.nativeTag.title).toBe("Café");

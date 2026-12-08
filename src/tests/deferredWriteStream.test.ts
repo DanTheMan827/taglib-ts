@@ -11,7 +11,7 @@ import { readTestDataBV } from "./testHelper.js";
 /** Deterministic nonconstant bytes, matching the native fixture helper. */
 function pattern(length: number): Uint8Array {
   let state = 0x13579bdf;
-  return Uint8Array.from({length}, () => {
+  return Uint8Array.from({ length }, () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return state >>> 24;
   });
@@ -82,7 +82,7 @@ describe("DeferredWriteStream", () => {
     }
   });
 
-  it.each([true, false])("writes only the changed and displaced spans (balanced: %s)", async (balanced) => {
+  it.each([true, false])("writes only the changed and displaced spans (balanced: %s)", async balanced => {
     // C++: testCommitWritesOnlyWhatMoved and testGrowthMovesTheRestOnce.
     const base = new CountingStream(pattern(1 << 20));
     const stream = await DeferredWriteStream.open(base);
@@ -127,7 +127,7 @@ describe("DeferredWriteStream", () => {
     for (const stream of [plain, deferred]) {
       const file = await Mp4File.open(stream);
       expect(file.isValid).toBe(true);
-      const chapters = [0, 100, 200].map((startTime, i) => ({title: `Chapter ${i + 1}`, startTime}));
+      const chapters = [0, 100, 200].map((startTime, i) => ({ title: `Chapter ${i + 1}`, startTime }));
       file.tag()!.title = "A title long enough to grow the moov atom";
       file.setNeroChapters(chapters);
       file.setQtChapters(chapters);
