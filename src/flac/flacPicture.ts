@@ -95,7 +95,8 @@ export class FlacPicture {
 
     const mimeLen = data.toUInt(pos, true);
     pos += 4;
-    if (mimeLen > 0 && pos + mimeLen <= data.length) {
+    if (mimeLen > data.length - pos - 24) return new FlacPicture();
+    if (mimeLen > 0) {
       pic.mimeType = data.mid(pos, mimeLen).toString(StringType.UTF8);
     }
     pos += mimeLen;
@@ -103,7 +104,8 @@ export class FlacPicture {
     if (pos + 4 > data.length) return pic;
     const descLen = data.toUInt(pos, true);
     pos += 4;
-    if (descLen > 0 && pos + descLen <= data.length) {
+    if (descLen > data.length - pos - 20) return new FlacPicture();
+    if (descLen > 0) {
       pic.description = data.mid(pos, descLen).toString(StringType.UTF8);
     }
     pos += descLen;
@@ -120,7 +122,8 @@ export class FlacPicture {
 
     const dataLen = data.toUInt(pos, true);
     pos += 4;
-    if (dataLen > 0 && pos + dataLen <= data.length) {
+    if (dataLen > data.length - pos) return new FlacPicture();
+    if (dataLen > 0) {
       pic.data = data.mid(pos, dataLen);
     }
 
