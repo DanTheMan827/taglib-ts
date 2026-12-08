@@ -145,6 +145,8 @@ function parseGenreString(genreStr: string): string {
   return results.join(" / ");
 }
 
+const MAX_ID3V2_FRAME_COUNT = 50_000;
+
 /**
  * ID3v2 tag implementation.
  */
@@ -218,6 +220,7 @@ export class Id3v2Tag extends Tag {
 
     // Parse frames
     const headerSize = version < 3 ? 6 : 10;
+    let frameCount = 0;
 
     while (pos + headerSize <= frameData.length) {
       // Check for padding (all zeros)
@@ -229,6 +232,7 @@ export class Id3v2Tag extends Tag {
         }
       }
       if (isPadding) break;
+      if (frameCount++ >= MAX_ID3V2_FRAME_COUNT) break;
 
       const result = frameFactory.createFrame(frameData, header, pos);
       if (!result.frame || result.size === 0) {
