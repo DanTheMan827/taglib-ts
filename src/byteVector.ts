@@ -233,7 +233,10 @@ export class ByteVector {
     patternOffset: number = 0,
     patternLength?: number,
   ): boolean {
-    if (pattern._data.length === 0 || this._data.length === 0) {
+    if (this._data.length === 0 || !Number.isSafeInteger(offset) || offset < 0 ||
+      offset >= this._data.length || !Number.isSafeInteger(patternOffset) ||
+      patternOffset < 0 || patternOffset >= pattern._data.length ||
+      (patternLength !== undefined && (!Number.isSafeInteger(patternLength) || patternLength <= 0))) {
       return false;
     }
     const pLen =
@@ -243,7 +246,7 @@ export class ByteVector {
     if (pLen <= 0) {
       return false;
     }
-    if (offset + pLen > this._data.length) {
+    if (pLen > this._data.length - offset) {
       return false;
     }
     for (let i = 0; i < pLen; i++) {
