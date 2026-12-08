@@ -1,6 +1,47 @@
 /** @packageDocumentation ID3v2 frame header and abstract base class for all ID3v2 frame types. */
+import { Unzlib } from "fflate";
 import { ByteVector, StringType } from "../../byteVector.js";
 import { SynchData } from "./id3v2SynchData.js";
+
+/** Inflate a compressed frame without retaining bytes beyond its declared length. */
+function inflateBounded(data: ByteVector, maxLength: number): ByteVector {
+  if (data.length < 6 || maxLength <= 0 || maxLength > 64 * 1024 * 1024) return new ByteVector();
+  const chunks: Uint8Array[] = [];
+  const limitReached = Symbol("frame length limit");
+  let size = 0;
+  let a = 1;
+  let b = 0;
+  try {
+    const stream = new Unzlib(bytes => {
+      const available = maxLength - size;
+      if (bytes.length > available) {
+        if (available) chunks.push(bytes.slice(0, available));
+        size += available;
+        throw limitReached;
+      }
+      chunks.push(new Uint8Array(bytes));
+      size += bytes.length;
+      for (const byte of bytes) {
+        a = (a + byte) % 65521;
+        b = (b + a) % 65521;
+      }
+    });
+    for (let pos = 0; pos < data.length; pos += 1024) {
+      const end = Math.min(data.length, pos + 1024);
+      stream.push(data.data.subarray(pos, end), end === data.length);
+    }
+    if ((((b << 16) | a) >>> 0) !== data.toUInt(data.length - 4)) return new ByteVector();
+  } catch (error) {
+    if (error !== limitReached) return new ByteVector();
+  }
+  const output = new Uint8Array(size);
+  let cursor = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  return new ByteVector(output, false);
+}
 
 /**
  * ID3v2 frame header.
@@ -401,7 +442,7 @@ export abstract class Id3v2Frame {
    * Extract the raw field data from a complete frame blob.
    *
    * This handles unsynchronisation decoding, data-length indicators,
-   * and (stubbed) decompression.
+   * and bounded zlib decompression.
    */
   protected static fieldData(
     frameData: ByteVector,
@@ -415,13 +456,22 @@ export abstract class Id3v2Frame {
       data = SynchData.decode(data);
     }
 
-    if (header.dataLengthIndicator) {
-      // First 4 bytes encode the original (uncompressed) data length – skip them.
+    if (header.compression || header.dataLengthIndicator) {
+      if (data.length < 4) return new ByteVector();
+      const expectedLength = SynchData.toUInt(data.mid(0, 4));
       data = data.mid(4);
+      if (header.compression && !header.encryption) {
+        const inflated = inflateBounded(data, expectedLength);
+        if (!inflated.isEmpty) {
+          // Render the decoded fields, not a compression marker without a zlib payload.
+          header.compression = false;
+          header.dataLengthIndicator = false;
+        }
+        return inflated;
+      }
+      if (expectedLength > data.length) return new ByteVector();
+      return data.mid(0, expectedLength);
     }
-
-    // Compression is flagged but actual zlib decompression is not yet implemented;
-    // return the data as-is so downstream parsers can still attempt best-effort reads.
 
     return data;
   }

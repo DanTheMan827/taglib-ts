@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ByteVector, StringType } from "../byteVector.js";
 import {
@@ -79,6 +80,22 @@ describe("ID3v2", () => {
   // APIC (Attached Picture)
   // =========================================================================
   describe("AttachedPictureFrame", () => {
+    it.each([
+      ["compressed_id3_frame_invalid.mp3", 142, "7952067c2f9c7cc5239c4a9ad7e0deb5488c469b7d30575c88d30d499bf8c955"],
+      ["compressed_id3_frame.mp3", 86414, "bbeea61f93147cd8c0a8ba74b821fc54a868b9f4bd1c0775e27aba1e110a8a3f"],
+    ] as const)("decodes compressed APIC bytes in %s", async (fixture, expectedSize, digest) => {
+    // C++: test_id3v2.cpp – TestID3v2::testCompressedFrameWithBrokenLength
+      const file = await MpegFile.open(openTestStream(fixture), false);
+      const frame = file.id3v2Tag()?.frameListByFrameId("APIC")[0];
+      expect(frame).toBeInstanceOf(AttachedPictureFrame);
+      const picture = frame as AttachedPictureFrame;
+      expect(picture.mimeType).toBe("image/bmp");
+      expect(picture.pictureType).toBe(PictureType.Other);
+      expect(picture.description).toBe("");
+      expect(picture.picture.length).toBe(expectedSize);
+      expect(createHash("sha256").update(picture.picture.data).digest("hex")).toBe(digest);
+    });
+
     it("should parse APIC frame", () => {
       // C++: test_id3v2.cpp – TestID3v2::testParseAPIC
       // From C++ testParseAPIC:
