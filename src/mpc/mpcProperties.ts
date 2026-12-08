@@ -267,6 +267,9 @@ export class MpcProperties extends AudioProperties {
       if (eof) break;
 
       const dataSize = packetSize - 2 - sizeLength;
+      const offset = await file.tell();
+      if (!Number.isSafeInteger(dataSize) || dataSize < 0 || offset < 0 ||
+        dataSize > streamLength - offset || dataSize > 0xffffffff) break;
       const data = await file.readBlock(dataSize);
       if (data.length !== dataSize) break;
 
