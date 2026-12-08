@@ -9,6 +9,12 @@ import { Id3v2Tag } from "../mpeg/id3v2/id3v2Tag.js";
 import { DsdiffProperties } from "./dsdiffProperties.js";
 import { DsdiffDiinTag } from "./dsdiffDiinTag.js";
 
+/** Test an unsigned chunk size without adding it to its file offset. */
+function chunkFits(offset: number, size: bigint, end: number): boolean {
+  return Number.isSafeInteger(offset) && Number.isSafeInteger(end)
+    && offset >= 0 && offset <= end && size >= 0n && size <= BigInt(end - offset);
+}
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -338,24 +344,26 @@ export class DsdiffFile extends File {
     await this.readBlock(4); // "DSD "
 
     // Walk all root-level chunks
-    while ((await this.tell()) + 12 <= (await this.fileLength())) {
+    const fileEnd = await this.fileLength();
+    while (chunkFits(await this.tell(), 12n, fileEnd)) {
       const chunkName = await this.readBlock(4);
-      const chunkSize = Number((await this.readBlock(8)).toULongLong(bigEndian));
+      const chunkSize = (await this.readBlock(8)).toULongLong(bigEndian);
 
       if (!this.isValidChunkID(chunkName)) {
         this._valid = false;
         break;
       }
 
-      if ((await this.tell()) + chunkSize > (await this.fileLength())) {
+      const offset = await this.tell();
+      if (!chunkFits(offset, chunkSize, fileEnd)) {
         this._valid = false;
         break;
       }
 
       const chunk: Chunk64 = {
         name: chunkName,
-        size: chunkSize,
-        offset: (await this.tell()),
+        size: Number(chunkSize),
+        offset,
         padding: 0,
       };
 
@@ -394,13 +402,16 @@ export class DsdiffFile extends File {
         await this.seek(this._chunks[i].offset);
         audioDataSizeInBytes = BigInt(this._chunks[i].size);
 
-        while ((await this.tell()) + 12 <= dstChunkEnd) {
+        while (chunkFits(await this.tell(), 12n, dstChunkEnd)) {
           const dstChunkName = await this.readBlock(4);
-          const dstChunkSize = Number(
-            (await this.readBlock(8)).toULongLong(bigEndian),
-          );
+          const dstChunkSize = (await this.readBlock(8)).toULongLong(bigEndian);
 
           if (!this.isValidChunkID(dstChunkName)) {
+            this._valid = false;
+            break;
+          }
+
+          if (!chunkFits(await this.tell(), dstChunkSize, dstChunkEnd)) {
             this._valid = false;
             break;
           }
@@ -412,7 +423,7 @@ export class DsdiffFile extends File {
             break;
           }
 
-          await this.seek(dstChunkSize, Position.Current);
+          await this.seek(Number(dstChunkSize), Position.Current);
           const uPos = (await this.tell());
           if ((uPos & 0x01) !== 0) {
             const pad = await this.readBlock(1);
@@ -544,26 +555,25 @@ export class DsdiffFile extends File {
     // Skip "SND " marker at beginning of PROP chunk
     await this.seek(this._chunks[rootIdx].offset + 4);
 
-    while ((await this.tell()) + 12 <= propChunkEnd) {
+    while (chunkFits(await this.tell(), 12n, propChunkEnd)) {
       const propChunkName = await this.readBlock(4);
-      const propChunkSize = Number(
-        (await this.readBlock(8)).toULongLong(bigEndian),
-      );
+      const propChunkSize = (await this.readBlock(8)).toULongLong(bigEndian);
 
       if (!this.isValidChunkID(propChunkName)) {
         this._valid = false;
         break;
       }
 
-      if ((await this.tell()) + propChunkSize > propChunkEnd) {
+      const offset = await this.tell();
+      if (!chunkFits(offset, propChunkSize, propChunkEnd)) {
         this._valid = false;
         break;
       }
 
       const chunk: Chunk64 = {
         name: propChunkName,
-        size: propChunkSize,
-        offset: (await this.tell()),
+        size: Number(propChunkSize),
+        offset,
         padding: 0,
       };
 
@@ -593,26 +603,25 @@ export class DsdiffFile extends File {
       this._chunks[rootIdx].offset + this._chunks[rootIdx].size;
     await this.seek(this._chunks[rootIdx].offset);
 
-    while ((await this.tell()) + 12 <= diinChunkEnd) {
+    while (chunkFits(await this.tell(), 12n, diinChunkEnd)) {
       const diinChunkName = await this.readBlock(4);
-      const diinChunkSize = Number(
-        (await this.readBlock(8)).toULongLong(bigEndian),
-      );
+      const diinChunkSize = (await this.readBlock(8)).toULongLong(bigEndian);
 
       if (!this.isValidChunkID(diinChunkName)) {
         this._valid = false;
         break;
       }
 
-      if ((await this.tell()) + diinChunkSize > diinChunkEnd) {
+      const offset = await this.tell();
+      if (!chunkFits(offset, diinChunkSize, diinChunkEnd)) {
         this._valid = false;
         break;
       }
 
       const chunk: Chunk64 = {
         name: diinChunkName,
-        size: diinChunkSize,
-        offset: (await this.tell()),
+        size: Number(diinChunkSize),
+        offset,
         padding: 0,
       };
 
