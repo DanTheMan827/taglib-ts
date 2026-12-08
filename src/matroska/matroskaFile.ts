@@ -1213,7 +1213,7 @@ export class MatroskaFile extends File {
     const children = await readChildElements(this._stream, dataOffset, seekEl.dataSize);
 
     let seekId = 0;
-    let seekPosition = 0;
+    let seekPosition = -1;
 
     for (const child of children) {
       switch (child.id) {
@@ -1221,12 +1221,13 @@ export class MatroskaFile extends File {
           seekId = await readUintValue(this._stream, child);
           break;
         case EbmlId.SeekPosition:
-          seekPosition = await readUintValue(this._stream, child);
+          if (seekPosition < 0) seekPosition = await readUintValue(this._stream, child);
           break;
       }
     }
 
-    if (seekId) {
+    if (seekId && Number.isSafeInteger(seekPosition) && seekPosition >= 0 &&
+      seekPosition < (await this.fileLength()) - segmentDataOffset) {
       positions.set(seekId, segmentDataOffset + seekPosition);
     }
   }

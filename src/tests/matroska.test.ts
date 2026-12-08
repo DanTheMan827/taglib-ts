@@ -34,6 +34,21 @@ async function openMatroskaFile(
 }
 
 describe("Matroska", () => {
+  it("reads and saves a segment and cluster of unknown size", async () => {
+    // C++: test_matroska.cpp – TestMatroska::testUnknownSizeSegment
+    const data = new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "no-tags.mka")));
+    data.fill(0xff, 0x2d, 0x34);
+    data.set(Uint8Array.of(0x7f, 0xff), 0x1482);
+    const stream = new ByteVectorStream(data);
+    const file = await MatroskaFile.open(stream, true, ReadStyle.Accurate);
+    expect(file.isValid).toBe(true);
+    expect(file.audioProperties()?.lengthInMilliseconds).toBe(444);
+    expect(file.audioProperties()?.sampleRate).toBe(44100);
+    file.tag()!.title = "Unknown size";
+    expect(await file.save()).toBe(true);
+    expect((await MatroskaFile.open(stream)).tag()?.title).toBe("Unknown size");
+  });
+
   it("defers attachment bytes on request and preserves them on save", async () => {
     // C++: test_matroska.cpp – TestMatroska::testAttachedFileDataReadOnDemand
     const original = new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "no-tags.mka")));

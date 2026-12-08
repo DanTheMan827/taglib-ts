@@ -161,17 +161,33 @@ export interface EbmlElement {
  * Read the next EBML element header from the stream.
  * Returns null on failure.
  */
-export async function readElement(stream: IOStream): Promise<EbmlElement | null> {
+export async function readElement(stream: IOStream, maxOffset?: number): Promise<EbmlElement | null> {
   const offset = await stream.tell();
   const [id, idLen] = await readElementId(stream);
   if (!id) return null;
 
-  const [sizeLen, dataSize] = await readVint(stream);
+  const [sizeLen, declaredSize] = await readVint(stream);
   if (!sizeLen) return null;
+
+  const fileEnd = maxOffset ?? await stream.length();
+  const endOfHeader = offset + idLen + sizeLen;
+  const remaining = fileEnd - endOfHeader;
+  if (remaining < 0) return null;
+
+  let unknownSize = declaredSize === 2 ** (7 * sizeLen) - 1;
+  if (unknownSize && sizeLen === 8) {
+    // Number cannot distinguish the largest VINT values, so inspect the bytes.
+    await stream.seek(offset + idLen);
+    const raw = await stream.readBlock(sizeLen);
+    unknownSize = raw.length === sizeLen && raw.get(0) === 1 &&
+      raw.data.subarray(1).every(byte => byte === 0xff);
+    await stream.seek(endOfHeader);
+  }
+  if (!unknownSize && (!Number.isSafeInteger(declaredSize) || declaredSize > remaining)) return null;
 
   return {
     id,
-    dataSize,
+    dataSize: unknownSize ? remaining : declaredSize,
     headSize: idLen + sizeLen,
     offset,
   };
@@ -189,7 +205,7 @@ export async function skipElement(stream: IOStream, element: EbmlElement): Promi
  */
 export async function findElement(stream: IOStream, targetId: number, maxOffset: number): Promise<EbmlElement | null> {
   while ((await stream.tell()) < maxOffset) {
-    const element = await readElement(stream);
+    const element = await readElement(stream, maxOffset);
     if (!element) return null;
     if (element.id === targetId) return element;
     await skipElement(stream, element);
@@ -201,11 +217,11 @@ export async function findElement(stream: IOStream, targetId: number, maxOffset:
  * Read all child elements within a master element's data range.
  */
 export async function readChildElements(stream: IOStream, parentDataOffset: number, parentDataSize: number): Promise<EbmlElement[]> {
-  const endOffset = parentDataOffset + parentDataSize;
+  const endOffset = Math.min(parentDataOffset + parentDataSize, await stream.length());
   const children: EbmlElement[] = [];
   await stream.seek(parentDataOffset, Position.Beginning);
-  while ((await stream.tell()) < endOffset) {
-    const element = await readElement(stream);
+  while ((await stream.tell()) < endOffset && children.length < 50_000) {
+    const element = await readElement(stream, endOffset);
     if (!element) break;
     children.push(element);
     await skipElement(stream, element);
