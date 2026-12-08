@@ -8,6 +8,8 @@ import {
   readVint,
   combineByteVectors,
   readElement,
+  findElement,
+  skipElement,
   renderEbmlElement,
   renderStringElement,
   renderUintElement,
@@ -34,6 +36,41 @@ async function openMatroskaFile(
 }
 
 describe("Matroska", () => {
+  it("retains segment layout when AvoidInsert moves tags and appends attachments", async () => {
+    // C++: test_matroska.cpp – TestMatroska::testSaveTypesMoveAndAdd
+    const stream = openTestStream("tags-before-cues.mkv");
+    const layout = async (): Promise<{ cluster: number; end: number; fileSize: number }> => {
+      await stream.seek(0);
+      const fileSize = await stream.length();
+      const segment = await findElement(stream, EbmlId.Segment, fileSize);
+      expect(segment).not.toBeNull();
+      const end = segment!.offset + segment!.headSize + segment!.dataSize;
+      let cluster = -1;
+      while ((await stream.tell()) < end) {
+        const child = await readElement(stream, end);
+        expect(child).not.toBeNull();
+        if (child!.id === EbmlId.Cluster && cluster < 0) cluster = child!.offset;
+        await skipElement(stream, child!);
+      }
+      expect(await stream.tell()).toBe(end);
+      return { cluster, end, fileSize };
+    };
+    const original = await layout();
+    expect(original.cluster).toBeGreaterThan(0);
+    const file = await MatroskaFile.open(stream);
+    const title = "x".repeat(1000);
+    const attachment = ByteVector.fromSize(4096, 0x61);
+    file.tag()!.title = title;
+    file.tag()!.attachedFiles.push({ data: attachment, description: "", fileName: "cover.jpg", mediaType: "image/jpeg", uid: 42 });
+    expect(await file.save(MatroskaWriteStyle.AvoidInsert)).toBe(true);
+    const saved = await layout();
+    expect(saved.cluster).toBe(original.cluster);
+    expect(saved.end).toBe(saved.fileSize);
+    const reopened = await MatroskaFile.open(stream, true, ReadStyle.Accurate);
+    expect(reopened.tag()?.title).toBe(title);
+    expect(reopened.tag()?.attachedFiles[0]?.data.equals(attachment)).toBe(true);
+  });
+
   it("reads and saves a segment and cluster of unknown size", async () => {
     // C++: test_matroska.cpp – TestMatroska::testUnknownSizeSegment
     const data = new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "no-tags.mka")));
