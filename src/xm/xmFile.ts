@@ -176,12 +176,13 @@ export class XmFile extends File {
       }
 
       let sampleHeaderSize = 0;
+      let sampleDataSize = 0;
       if (sampleCount > 0) {
         await this.seek(pos + 29);
         if (instrumentHeaderSize < 33) return false;
         const shsData = await this.readBlock(4);
         if (shsData.length < 4) return false;
-        sampleHeaderSize = shsData.toUInt(0, false);
+        sampleHeaderSize = shsData.toUInt(0, false) || 40;
       }
 
       pos += instrumentHeaderSize;
@@ -191,6 +192,7 @@ export class XmFile extends File {
           await this.seek(pos);
           const slData = await this.readBlock(4);
           if (slData.length < 4) return false;
+          sampleDataSize += slData.toUInt(0, false);
 
           if (sampleHeaderSize > 18) {
             await this.seek(pos + 18);
@@ -205,6 +207,7 @@ export class XmFile extends File {
         }
         pos += sampleHeaderSize;
       }
+      pos += sampleDataSize;
     }
 
     return true;
@@ -359,7 +362,7 @@ export class XmFile extends File {
         if (instrumentHeaderSize < inCnt + 4) { this._valid = false; return; }
         const shsData = await this.readBlock(4);
         if (shsData.length < 4) { this._valid = false; return; }
-        const sampleHeaderSize = shsData.toUInt(0, false);
+        const sampleHeaderSize = shsData.toUInt(0, false) || 40;
 
         // Skip rest of instrument header
         const remaining = instrumentHeaderSize - inCnt - 4;
