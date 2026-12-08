@@ -219,7 +219,7 @@ export class Id3v2Tag extends Tag {
     // Parse frames
     const headerSize = version < 3 ? 6 : 10;
 
-    while (pos + headerSize <= frameData.length) {
+    for (let frameCount = 0; frameCount < 50_000 && pos + headerSize <= frameData.length; frameCount++) {
       // Check for padding (all zeros)
       let isPadding = true;
       for (let i = 0; i < headerSize && pos + i < frameData.length; i++) {
