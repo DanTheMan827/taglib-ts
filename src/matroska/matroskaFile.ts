@@ -141,6 +141,10 @@ export class MatroskaFile extends File {
    * or `null` if absent.  This space is available for expanding the SeekHead.
    */
   private _voidAfterSeekHeadEl: EbmlElement | null = null;
+  /** Attachments element awaiting lazy hydration for an opt-in open. */
+  private _deferredAttachments: EbmlElement | null = null;
+  /** Shared read promise so repeated hydration does not duplicate attachments. */
+  private _attachmentRead: Promise<void> | null = null;
 
   /**
    * Private constructor — use {@link MatroskaFile.open} instead.
@@ -157,18 +161,34 @@ export class MatroskaFile extends File {
    * @param stream - The I/O stream to read from.
    * @param readProperties - Whether to parse audio properties.
    * @param readStyle - Detail level for audio property parsing.
+   * @param options - Set deferAttachments to read attachment data only on request or before save.
    * @returns A fully initialized {@link MatroskaFile} instance.
    */
   static async open(
     stream: IOStream,
     readProperties: boolean = true,
     readStyle: ReadStyle = ReadStyle.Average,
+    options: { deferAttachments?: boolean } = {},
   ): Promise<MatroskaFile> {
     const f = new MatroskaFile(stream, readStyle);
     if (f.isOpen) {
-      await f.read(readProperties, readStyle);
+      await f.read(readProperties, readStyle, options.deferAttachments === true);
     }
     return f;
+  }
+
+  /** Load attachments omitted by an opt-in deferred open. Call before reading or editing attachedFiles. */
+  async loadAttachments(): Promise<void> {
+    if (this._attachmentRead) return this._attachmentRead;
+    const el = this._deferredAttachments;
+    if (!el || !this._tag) return;
+    this._deferredAttachments = null;
+    this._attachmentRead = this._tag.parseAttachments(this._stream, el);
+    try {
+      await this._attachmentRead;
+    } finally {
+      this._attachmentRead = null;
+    }
   }
 
   /** Returns the Matroska tag, or `null` if not present. */
@@ -204,6 +224,7 @@ export class MatroskaFile extends File {
     if (!this._valid) return false;
 
     if (!this._tag) this._tag = new MatroskaTag();
+    await this.loadAttachments();
 
     const newTagsData = this._tag.renderTags();
     const newAttachmentsData = this._tag.renderAttachments();
@@ -863,7 +884,7 @@ export class MatroskaFile extends File {
    * @param readProperties - Whether to parse audio properties.
    * @param readStyle - Detail level for audio property parsing.
    */
-  private async read(readProperties: boolean, readStyle: ReadStyle): Promise<void> {
+  private async read(readProperties: boolean, readStyle: ReadStyle, deferAttachments: boolean): Promise<void> {
     const fileLength = await this.fileLength();
     await this._stream.seek(0, Position.Beginning);
 
@@ -1016,7 +1037,8 @@ export class MatroskaFile extends File {
         this._attachmentsAllocatedSize = attachmentsEl.headSize + attachmentsEl.dataSize
           + await this.scanTrailingVoids(attachmentsEl.offset + attachmentsEl.headSize + attachmentsEl.dataSize, segmentEnd);
         if (!this._tag) this._tag = new MatroskaTag();
-        await this._tag.parseAttachments(this._stream, attachmentsEl);
+        if (deferAttachments) this._deferredAttachments = attachmentsEl;
+        else await this._tag.parseAttachments(this._stream, attachmentsEl);
       }
     }
 

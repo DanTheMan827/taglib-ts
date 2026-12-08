@@ -34,6 +34,36 @@ async function openMatroskaFile(
 }
 
 describe("Matroska", () => {
+  it("defers attachment bytes on request and preserves them on save", async () => {
+    // C++: test_matroska.cpp – TestMatroska::testAttachedFileDataReadOnDemand
+    const original = new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "no-tags.mka")));
+    const stream = new ByteVectorStream(original);
+    const author = await MatroskaFile.open(stream);
+    const cover = ByteVector.fromSize(16 * 1024, 0x5a);
+    author.tag()!.attachedFiles.push({
+      description: "Cover", fileName: "cover.jpg", mediaType: "image/jpeg", data: cover, uid: 42,
+    });
+    expect(await author.save()).toBe(true);
+    class CountingStream extends ByteVectorStream {
+      payloadReads = 0;
+      override async readBlock(length: number): Promise<ByteVector> {
+        if (length === cover.length) this.payloadReads++;
+        return super.readBlock(length);
+      }
+    }
+    const counted = new CountingStream(stream.data());
+    const lazy = await MatroskaFile.open(counted, false, ReadStyle.Fast, { deferAttachments: true });
+    expect(counted.payloadReads).toBe(0);
+    await lazy.loadAttachments();
+    expect(counted.payloadReads).toBe(1);
+    expect(lazy.tag()!.attachedFiles[0]?.data.equals(cover)).toBe(true);
+
+    const lazySave = await MatroskaFile.open(counted, false, ReadStyle.Fast, { deferAttachments: true });
+    expect(await lazySave.save()).toBe(true);
+    const opened = await MatroskaFile.open(counted);
+    expect(opened.tag()!.attachedFiles[0]?.data.equals(cover)).toBe(true);
+  });
+
   it("reads the segment title without audio properties", async () => {
     // C++: test_matroska.cpp – TestMatroska::testSegmentTitleWithoutAudioProperties
     const matroska = await MatroskaFile.open(openTestStream("optimized.mkv"), false);
