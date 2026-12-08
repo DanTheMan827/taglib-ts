@@ -490,7 +490,7 @@ interface SttsEntry {
 async function readStts(stream: IOStream, chapterTrak: Mp4Atom): Promise<SttsEntry[]> {
   const entries: SttsEntry[] = [];
   const stts = chapterTrak.find("mdia", "minf", "stbl", "stts");
-  if (!stts) return entries;
+  if (!stts || stts.length < 12) return entries;
 
   await stream.seek(stts.offset + 12);
   const data = await stream.readBlock(stts.length - 12);
@@ -508,7 +508,7 @@ async function readStts(stream: IOStream, chapterTrak: Mp4Atom): Promise<SttsEnt
 async function readStco(stream: IOStream, chapterTrak: Mp4Atom): Promise<number[]> {
   const offsets: number[] = [];
   const stco = chapterTrak.find("mdia", "minf", "stbl", "stco");
-  if (!stco) return offsets;
+  if (!stco || stco.length < 12) return offsets;
 
   await stream.seek(stco.offset + 12);
   const data = await stream.readBlock(stco.length - 12);
@@ -532,7 +532,7 @@ interface SampleSizeInfo {
 async function readStsz(stream: IOStream, chapterTrak: Mp4Atom): Promise<SampleSizeInfo> {
   const info: SampleSizeInfo = { defaultSize: 0, sampleCount: 0, perSampleSizes: [] };
   const stsz = chapterTrak.find("mdia", "minf", "stbl", "stsz");
-  if (!stsz) return info;
+  if (!stsz || stsz.length < 12) return info;
 
   await stream.seek(stsz.offset + 12);
   const data = await stream.readBlock(stsz.length - 12);
@@ -557,6 +557,11 @@ async function resolveSampleOffsets(
   chapterTrak: Mp4Atom,
   sizeInfo: SampleSizeInfo,
 ): Promise<number[]> {
+  if (sizeInfo.sampleCount === 0 ||
+    sizeInfo.sampleCount > Math.floor((await stream.length()) / 4) ||
+    (sizeInfo.defaultSize === 0 && sizeInfo.sampleCount !== sizeInfo.perSampleSizes.length)) {
+    return [];
+  }
   const chunkOffsets = await readStco(stream, chapterTrak);
   if (chunkOffsets.length === 0) return [];
 
@@ -564,7 +569,7 @@ async function resolveSampleOffsets(
   const stscEntries: StscEntry[] = [];
 
   const stsc = chapterTrak.find("mdia", "minf", "stbl", "stsc");
-  if (stsc) {
+  if (stsc && stsc.length >= 12) {
     await stream.seek(stsc.offset + 12);
     const data = await stream.readBlock(stsc.length - 12);
     if (data.length >= 4) {
@@ -581,14 +586,14 @@ async function resolveSampleOffsets(
 
   const sampleOffsets: number[] = [];
   let sampleIndex = 0;
+  let stscIndex = 0;
 
-  for (let chunkIdx = 0; chunkIdx < chunkOffsets.length; chunkIdx++) {
+  for (let chunkIdx = 0; chunkIdx < chunkOffsets.length && sampleIndex < sizeInfo.sampleCount; chunkIdx++) {
     const chunkNum = chunkIdx + 1;
-    let samplesInChunk = stscEntries[0].samplesPerChunk;
-    for (const e of stscEntries) {
-      if (e.firstChunk <= chunkNum) samplesInChunk = e.samplesPerChunk;
-      else break;
+    while (stscIndex + 1 < stscEntries.length && stscEntries[stscIndex + 1].firstChunk <= chunkNum) {
+      stscIndex++;
     }
+    const samplesInChunk = Math.min(stscEntries[stscIndex].samplesPerChunk, sizeInfo.sampleCount - sampleIndex);
 
     let offsetInChunk = 0;
     for (let s = 0; s < samplesInChunk; s++) {
