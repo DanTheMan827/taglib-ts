@@ -672,6 +672,41 @@ const FORMATS: FormatTestCfg[] = [
     // Byte equality: MP4 items sorted alphabetically + deterministic padIlst.
   },
   {
+    label: "MP4 AC3",
+    testFile: "ac3.m4a",
+    ext: ".m4a",
+    format: "m4a",
+    hasPicture: true,
+  },
+  {
+    label: "MP4 EAC3",
+    testFile: "eac3.m4a",
+    ext: ".m4a",
+    format: "m4a",
+    hasPicture: true,
+  },
+  {
+    label: "MP4 FLAC",
+    testFile: "flac.m4a",
+    ext: ".m4a",
+    format: "m4a",
+    hasPicture: true,
+  },
+  {
+    label: "MP4 FLACHighResolution",
+    testFile: "flac96.m4a",
+    ext: ".m4a",
+    format: "m4a",
+    hasPicture: true,
+  },
+  {
+    label: "MP4 Opus",
+    testFile: "opus.m4a",
+    ext: ".m4a",
+    format: "m4a",
+    hasPicture: true,
+  },
+  {
     label: "WAV",
     testFile: "empty.wav",
     ext: ".wav",

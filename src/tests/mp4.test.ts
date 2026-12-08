@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Mp4File } from "../mp4/mp4File.js";
+import { Mp4Codec } from "../mp4/mp4Properties.js";
 import { Mp4Item } from "../mp4/mp4Tag.js";
 import type { Mp4Chapter } from "../mp4/mp4Chapter.js";
 import { Mp4ChapterHolder, chaptersEqual } from "../mp4/mp4Chapter.js";
@@ -40,6 +41,73 @@ async function openMutableMp4File(filename: string): Promise<{ file: Mp4File; st
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("testPropertiesAC3", async () => {
+    // C++: test_mp4.cpp – TestMP4::testPropertiesAC3
+    const props = (await openMp4File("ac3.m4a")).audioProperties()!;
+    expect(props).not.toBeNull();
+    expect(props.lengthInSeconds).toBe(1);
+    expect(props.channels).toBe(2);
+    expect(props.sampleRate).toBe(48000);
+    expect(props.isEncrypted).toBe(false);
+    expect(props.codec).toBe(Mp4Codec.AC3);
+    expect(props.codecId).toBe("ac-3");
+    expect(props.bitrate).toBeGreaterThan(0);
+  });
+
+  it("testPropertiesEAC3", async () => {
+    // C++: test_mp4.cpp – TestMP4::testPropertiesEAC3
+    const props = (await openMp4File("eac3.m4a")).audioProperties()!;
+    expect(props).not.toBeNull();
+    expect(props.lengthInSeconds).toBe(1);
+    expect(props.channels).toBe(2);
+    expect(props.sampleRate).toBe(48000);
+    expect(props.isEncrypted).toBe(false);
+    expect(props.codec).toBe(Mp4Codec.EAC3);
+    expect(props.codecId).toBe("ec-3");
+    expect(props.bitrate).toBe(128);
+  });
+
+  it("testPropertiesFLAC", async () => {
+    // C++: test_mp4.cpp – TestMP4::testPropertiesFLAC
+    const props = (await openMp4File("flac.m4a")).audioProperties()!;
+    expect(props).not.toBeNull();
+    expect(props.lengthInSeconds).toBe(1);
+    expect(props.channels).toBe(2);
+    expect(props.sampleRate).toBe(48000);
+    expect(props.isEncrypted).toBe(false);
+    expect(props.codec).toBe(Mp4Codec.FLAC);
+    expect(props.codecId).toBe("fLaC");
+    expect(props.bitsPerSample).toBe(16);
+    expect(props.bitrate).toBeGreaterThan(0);
+  });
+
+  it("testPropertiesFLACHighResolution", async () => {
+    // C++: test_mp4.cpp – TestMP4::testPropertiesFLACHighResolution
+    const props = (await openMp4File("flac96.m4a")).audioProperties()!;
+    expect(props).not.toBeNull();
+    expect(props.lengthInSeconds).toBe(1);
+    expect(props.channels).toBe(2);
+    expect(props.sampleRate).toBe(96000);
+    expect(props.isEncrypted).toBe(false);
+    expect(props.codec).toBe(Mp4Codec.FLAC);
+    expect(props.codecId).toBe("fLaC");
+    expect(props.bitsPerSample).toBe(24);
+    expect(props.bitrate).toBeGreaterThan(0);
+  });
+
+  it("testPropertiesOpus", async () => {
+    // C++: test_mp4.cpp – TestMP4::testPropertiesOpus
+    const props = (await openMp4File("opus.m4a")).audioProperties()!;
+    expect(props).not.toBeNull();
+    expect(props.lengthInSeconds).toBe(1);
+    expect(props.channels).toBe(2);
+    expect(props.sampleRate).toBe(48000);
+    expect(props.isEncrypted).toBe(false);
+    expect(props.codec).toBe(Mp4Codec.Opus);
+    expect(props.codecId).toBe("Opus");
+    expect(props.bitrate).toBeGreaterThan(0);
+  });
+
   it("round-trips a 64-bit Apple Music catalog ID", async () => {
     // C++: test_mp4.cpp – TestMP4::testMiscItems
     const { file, stream } = await openMutableMp4File("no-tags.m4a");

@@ -13,11 +13,28 @@ export enum Mp4Codec {
   Unknown = 0,
   AAC = 1,
   ALAC = 2,
+  AC3 = 3,
+  EAC3 = 4,
+  FLAC = 5,
+  DTS = 6,
+  Opus = 7,
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** FourCCs for audio codecs that use a regular MP4 AudioSampleEntry. */
+const audioCodecs = new Map<string, Mp4Codec>([
+  ["ac-3", Mp4Codec.AC3],
+  ["ec-3", Mp4Codec.EAC3],
+  ["fLaC", Mp4Codec.FLAC],
+  ["Opus", Mp4Codec.Opus],
+  ["dtsc", Mp4Codec.DTS],
+  ["dtse", Mp4Codec.DTS],
+  ["dtsh", Mp4Codec.DTS],
+  ["dtsl", Mp4Codec.DTS],
+]);
 
 /** Sum total payload length (excluding atom headers) of all "mdat" atoms in the tree. */
 function calculateMdatLength(atoms: Mp4Atom[]): number {
@@ -45,6 +62,7 @@ export class Mp4Properties extends AudioProperties {
   private _bitsPerSample = 0;
   private _encrypted = false;
   private _codec: Mp4Codec = Mp4Codec.Unknown;
+  private _codecId = "";
 
   private constructor(readStyle: ReadStyle = ReadStyle.Average) {
     super(readStyle);
@@ -82,6 +100,11 @@ export class Mp4Properties extends AudioProperties {
   }
   get codec(): Mp4Codec {
     return this._codec;
+  }
+
+  /** FourCC of the first audio sample entry, even for an unknown codec. */
+  get codecId(): string {
+    return this._codecId;
   }
 
   // -- Private parsing --
@@ -152,7 +175,9 @@ export class Mp4Properties extends AudioProperties {
     await stream.seek(stsd.offset);
     data = await stream.readBlock(stsd.length);
 
-    if (data.containsAt(ByteVector.fromString("mp4a", StringType.Latin1), 20)) {
+    if (data.length >= 24) this._codecId = data.mid(20, 4).toString(StringType.Latin1);
+
+    if (this._codecId === "mp4a") {
       this._codec = Mp4Codec.AAC;
       this._channels = data.toShort(40);
       this._bitsPerSample = data.toShort(42);
@@ -196,7 +221,7 @@ export class Mp4Properties extends AudioProperties {
           }
         }
       }
-    } else if (data.containsAt(ByteVector.fromString("alac", StringType.Latin1), 20)) {
+    } else if (this._codecId === "alac") {
       if (
         stsd.length === 88 &&
         data.containsAt(ByteVector.fromString("alac", StringType.Latin1), 56)
@@ -212,6 +237,30 @@ export class Mp4Properties extends AudioProperties {
             (calculateMdatLength(atoms.atoms) * 8) / this._lengthMs,
           );
         }
+      }
+    } else if (data.length >= 50) {
+      this._codec = audioCodecs.get(this._codecId) ?? Mp4Codec.Unknown;
+      this._channels = data.toShort(40);
+      this._bitsPerSample = data.toShort(42);
+      this._sampleRate = data.toUInt(46);
+
+      if (this._codec === Mp4Codec.FLAC) {
+        const offset = data.find(ByteVector.fromString("dfLa", StringType.Latin1));
+        if (offset >= 0 && data.length - offset >= 26 && (data.get(offset + 8) & 0x7f) === 0) {
+          const streamInfo = data.toUInt(offset + 22);
+          this._sampleRate = (streamInfo >>> 12) || this._sampleRate;
+          this._channels = ((streamInfo >>> 9) & 7) + 1;
+          this._bitsPerSample = ((streamInfo >>> 4) & 31) + 1;
+        }
+      } else if (this._codec === Mp4Codec.EAC3) {
+        const offset = data.find(ByteVector.fromString("dec3", StringType.Latin1));
+        if (offset >= 0 && data.length - offset >= 6) {
+          this._bitrate = data.toUShort(offset + 4) >>> 3;
+        }
+      }
+
+      if (this._bitrate === 0 && this._lengthMs > 0) {
+        this._bitrate = Math.trunc(calculateMdatLength(atoms.atoms) * 8 / this._lengthMs);
       }
     }
 
