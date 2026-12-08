@@ -51,7 +51,8 @@ export class AiffProperties extends AudioProperties {
     this._channels = commData.toUShort(0, true);
     this._sampleFrames = commData.toUInt(2, true);
     this._bitsPerSample = commData.toUShort(6, true);
-    this._sampleRate = commData.toFloat80BE(8);
+    const rate = commData.toFloat80BE(8);
+    if (rate >= 1 && rate < 0x7fffffff) this._sampleRate = rate;
 
     // AIFC extension: compressionType + compressionName after byte 18
     if (commData.length >= 22) {
@@ -75,10 +76,8 @@ export class AiffProperties extends AudioProperties {
    * @returns Duration in milliseconds, or `0` if `sampleRate` is zero.
    */
   get lengthInMilliseconds(): number {
-    if (this._sampleRate > 0) {
-      return Math.round((this._sampleFrames * 1000) / this._sampleRate);
-    }
-    return 0;
+    const length = this.preciseLength();
+    return length > 0 ? Math.trunc(length + 0.5) : 0;
   }
 
   /**
@@ -87,11 +86,16 @@ export class AiffProperties extends AudioProperties {
    * @returns Bitrate in kbps, or `0` if duration is zero.
    */
   override get bitrate(): number {
-    if (this._sampleRate > 0 && this._sampleFrames > 0) {
-      const preciseLength = (this._sampleFrames * 1000.0) / this._sampleRate;
-      return Math.trunc((this._streamLength * 8.0) / preciseLength + 0.5);
-    }
-    return 0;
+    const length = this.preciseLength();
+    if (length === 0) return 0;
+    const bitrate = this._streamLength * 8 / length;
+    return bitrate >= 0 && bitrate < 0x7fffffff ? Math.trunc(bitrate + 0.5) : 0;
+  }
+
+  private preciseLength(): number {
+    if (this._sampleRate <= 0 || this._sampleFrames <= 0) return 0;
+    const length = this._sampleFrames * 1000 / this._sampleRate;
+    return length > 0 && length < 0x7fffffff ? length : 0;
   }
 
   /**
