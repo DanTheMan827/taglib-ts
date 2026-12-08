@@ -1,7 +1,7 @@
 /** @packageDocumentation Audio properties for AIFF/AIFC files. Parses the COMM chunk including optional AIFC compression info. */
 
 import { ByteVector, StringType } from "../../byteVector.js";
-import { AudioProperties } from "../../audioProperties.js";
+import { AudioProperties, roundAudioProperty } from "../../audioProperties.js";
 import { ReadStyle } from "../../toolkit/types.js";
 
 /**
@@ -75,8 +75,8 @@ export class AiffProperties extends AudioProperties {
    * @returns Duration in milliseconds, or `0` if `sampleRate` is zero.
    */
   get lengthInMilliseconds(): number {
-    if (this._sampleRate > 0) {
-      return Math.round((this._sampleFrames * 1000) / this._sampleRate);
+    if (this.sampleRate > 0) {
+      return roundAudioProperty((this._sampleFrames * 1000) / this._sampleRate);
     }
     return 0;
   }
@@ -87,9 +87,9 @@ export class AiffProperties extends AudioProperties {
    * @returns Bitrate in kbps, or `0` if duration is zero.
    */
   override get bitrate(): number {
-    if (this._sampleRate > 0 && this._sampleFrames > 0) {
+    if (this.lengthInMilliseconds > 0 && this._sampleFrames > 0) {
       const preciseLength = (this._sampleFrames * 1000.0) / this._sampleRate;
-      return Math.trunc((this._streamLength * 8.0) / preciseLength + 0.5);
+      return roundAudioProperty((this._streamLength * 8.0) / preciseLength);
     }
     return 0;
   }
@@ -99,7 +99,7 @@ export class AiffProperties extends AudioProperties {
    * @returns Sample rate in Hz, or `0` if unknown.
    */
   override get sampleRate(): number {
-    return Math.round(this._sampleRate);
+    return this._sampleRate >= 1 ? roundAudioProperty(this._sampleRate) : 0;
   }
 
   /**

@@ -1,4 +1,5 @@
 /** @packageDocumentation Matroska/WebM file format handler. */
+import { MAX_AUDIO_PROPERTY, fitsAudioProperty } from "../audioProperties.js";
 import { File } from "../file.js";
 import { IOStream } from "../toolkit/ioStream.js";
 import { Position, ReadStyle } from "../toolkit/types.js";
@@ -1275,10 +1276,8 @@ export class MatroskaFile extends File {
     }
 
     // Duration is in TimestampScale units; convert to milliseconds
-    if (duration > 0) {
-      const durationMs = Math.round((duration * timestampScale) / 1000000);
-      this._properties?.setLengthInMilliseconds(durationMs);
-    }
+    const durationMs = duration * timestampScale / 1_000_000;
+    if (fitsAudioProperty(durationMs)) this._properties?.setLengthInMilliseconds(Math.trunc(durationMs));
     if (readProperties && title) this._properties?.setTitle(title);
     return title;
   }
@@ -1332,13 +1331,10 @@ export class MatroskaFile extends File {
 
     // Only set audio properties from the first audio track (trackType === 2)
     if (trackType === 2 && !audioAlreadyFound) {
-      this._properties!.setCodecName(codecId);
-
-      // Parse Audio sub-element
       for (const child of children) {
         if (child.id === EbmlId.Audio) {
-          await this.parseAudioElement(child);
-          break;
+          if (await this.parseAudioElement(child)) this._properties!.setCodecName(codecId);
+          return;
         }
       }
     }
@@ -1349,27 +1345,34 @@ export class MatroskaFile extends File {
    * channel count, and bit depth on the audio properties.
    * @param audioEl - The Audio EBML element to parse.
    */
-  private async parseAudioElement(audioEl: EbmlElement): Promise<void> {
+  private async parseAudioElement(audioEl: EbmlElement): Promise<boolean> {
     // Default values for an Audio element with omitted fields (RFC 9559).
-    this._properties!.setSampleRate(8000);
-    this._properties!.setChannels(1);
+    let sampleRate = 8000;
+    let channels = 1;
+    let bitsPerSample = 0;
     const dataOffset = audioEl.offset + audioEl.headSize;
     const children = await readChildElements(this._stream, dataOffset, audioEl.dataSize, this._elementBudget);
 
     for (const child of children) {
       switch (child.id) {
         case EbmlId.SamplingFrequency: {
-          const freq = await readFloatValue(this._stream, child);
-          this._properties!.setSampleRate(Math.round(freq));
+          sampleRate = await readFloatValue(this._stream, child);
           break;
         }
         case EbmlId.Channels:
-          this._properties!.setChannels(await readUintValue(this._stream, child));
+          channels = await readUintValue(this._stream, child);
           break;
         case EbmlId.BitDepth:
-          this._properties!.setBitsPerSample(await readUintValue(this._stream, child));
+          bitsPerSample = await readUintValue(this._stream, child);
           break;
       }
     }
+    if (!fitsAudioProperty(sampleRate) || channels > MAX_AUDIO_PROPERTY || bitsPerSample > MAX_AUDIO_PROPERTY) {
+      return false;
+    }
+    this._properties!.setSampleRate(Math.trunc(sampleRate));
+    this._properties!.setChannels(channels);
+    this._properties!.setBitsPerSample(bitsPerSample);
+    return true;
   }
 }

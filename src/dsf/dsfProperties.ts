@@ -1,5 +1,5 @@
 /** @packageDocumentation Audio properties implementation for the DSF (DSD Stream File) format. */
-import { AudioProperties } from "../audioProperties.js";
+import { AudioProperties, roundAudioProperty } from "../audioProperties.js";
 import { ByteVector } from "../byteVector.js";
 import type { ReadStyle } from "../toolkit/types.js";
 
@@ -131,8 +131,8 @@ export class DsfProperties extends AudioProperties {
     );
 
     if (this._sampleRate > 0) {
-      this._lengthInMs = Math.round(
-        (Number(this._sampleCount) * 1000.0) / this._sampleRate,
+      this._lengthInMs = roundAudioProperty(
+        (Number(this._sampleCount) * 1000.0) / this._sampleRate, 0xffffffff,
       );
     }
   }

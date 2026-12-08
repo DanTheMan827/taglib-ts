@@ -1,7 +1,7 @@
 /** @packageDocumentation Audio properties for WAV files. Parses the RIFF "fmt " chunk. */
 
 import { ByteVector } from "../../byteVector.js";
-import { AudioProperties } from "../../audioProperties.js";
+import { AudioProperties, fitsAudioProperty, roundAudioProperty } from "../../audioProperties.js";
 import { ReadStyle } from "../../toolkit/types.js";
 
 /** WAVE format tag for PCM audio. */
@@ -87,14 +87,14 @@ export class WavProperties extends AudioProperties {
     // Compute duration and bitrate using exact floating-point arithmetic (matches C++).
     if (this._sampleFrames > 0 && this._sampleRate > 0) {
       const preciseLength = (this._sampleFrames * 1000.0) / this._sampleRate;
-      this._lengthInMilliseconds = Math.trunc(preciseLength + 0.5);
-      this._bitrate = streamLength > 0
-        ? Math.trunc((streamLength * 8.0) / preciseLength + 0.5)
+      this._lengthInMilliseconds = roundAudioProperty(preciseLength);
+      this._bitrate = fitsAudioProperty(preciseLength) && streamLength > 0
+        ? roundAudioProperty((streamLength * 8.0) / preciseLength)
         : 0;
     } else if (this._avgBytesPerSec > 0) {
       // Fallback: use declared average byte rate.
-      this._lengthInMilliseconds = Math.trunc((streamLength * 1000.0) / this._avgBytesPerSec + 0.5);
-      this._bitrate = Math.trunc((this._avgBytesPerSec * 8.0) / 1000.0 + 0.5);
+      this._lengthInMilliseconds = roundAudioProperty((streamLength * 1000.0) / this._avgBytesPerSec);
+      this._bitrate = roundAudioProperty((this._avgBytesPerSec * 8.0) / 1000.0);
     }
   }
 

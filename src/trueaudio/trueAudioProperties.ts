@@ -1,6 +1,6 @@
 /** @packageDocumentation Audio properties for TrueAudio (TTA) streams. Parses the 18-byte TTA1 header. */
 
-import { AudioProperties } from "../audioProperties.js";
+import { AudioProperties, fitsAudioProperty, roundAudioProperty } from "../audioProperties.js";
 import { ByteVector, StringType } from "../byteVector.js";
 import type { offset_t, ReadStyle } from "../toolkit/types.js";
 
@@ -153,8 +153,8 @@ export class TrueAudioProperties extends AudioProperties {
 
       if (this._sampleFrames > 0 && this._sampleRate > 0) {
         const length = (this._sampleFrames * 1000.0) / this._sampleRate;
-        this._lengthInMs = Math.round(length);
-        this._bitrate = Math.round((streamLength * 8.0) / length);
+        this._lengthInMs = roundAudioProperty(length);
+        if (length > 0 && fitsAudioProperty(length)) this._bitrate = roundAudioProperty((streamLength * 8.0) / length);
       }
     }
   }

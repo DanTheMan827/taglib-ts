@@ -1,5 +1,5 @@
 /** @packageDocumentation Audio properties implementation for the DSDIFF (DSD Interchange File Format). */
-import { AudioProperties } from "../audioProperties.js";
+import { AudioProperties, roundAudioProperty } from "../audioProperties.js";
 import type { ReadStyle } from "../toolkit/types.js";
 
 // =============================================================================
@@ -49,7 +49,7 @@ export class DsdiffProperties extends AudioProperties {
 
     this._lengthInMs =
       sampleRate > 0
-        ? Math.round((Number(sampleCount) * 1000.0) / sampleRate)
+        ? roundAudioProperty((Number(sampleCount) * 1000.0) / sampleRate)
         : 0;
   }
 

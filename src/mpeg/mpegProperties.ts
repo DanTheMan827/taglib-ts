@@ -1,5 +1,5 @@
 /** @packageDocumentation Audio properties implementation for MPEG (MP3) and ADTS (AAC) files, including VBR (Xing/VBRI) support. */
-import { AudioProperties } from "../audioProperties.js";
+import { AudioProperties, fitsAudioProperty, roundAudioProperty } from "../audioProperties.js";
 import { ReadStyle } from "../toolkit/types.js";
 import { MpegHeader, MpegVersion, ChannelMode } from "./mpegHeader.js";
 import { XingHeader } from "./xingHeader.js";
@@ -131,10 +131,8 @@ export class MpegProperties extends AudioProperties {
         const timePerFrame =
           (firstHeader.samplesPerFrame * 1000.0) / this._sampleRate;
         const duration = timePerFrame * xingHeader.totalFrames;
-        this._lengthInMs = Math.round(duration);
-        this._bitrate = Math.round(
-          (xingHeader.totalSize * 8.0) / duration,
-        );
+        this._lengthInMs = roundAudioProperty(duration);
+        if (duration > 0 && fitsAudioProperty(duration)) this._bitrate = roundAudioProperty((xingHeader.totalSize * 8.0) / duration);
       }
       return;
     }

@@ -1,5 +1,5 @@
 /** @packageDocumentation FLAC audio properties parsed from the STREAMINFO metadata block. */
-import { AudioProperties } from "../audioProperties.js";
+import { AudioProperties, fitsAudioProperty, roundAudioProperty } from "../audioProperties.js";
 import { ByteVector } from "../byteVector.js";
 import { ReadStyle } from "../toolkit/types.js";
 
@@ -119,9 +119,9 @@ export class FlacProperties extends AudioProperties {
     if (this._sampleFrames > 0n && this._sampleRate > 0) {
       const length =
         Number(this._sampleFrames) * 1000.0 / this._sampleRate;
-      this._lengthInMs = Math.trunc(length + 0.5);
-      this._bitrate = streamLength > 0
-        ? Math.trunc((streamLength * 8.0) / length + 0.5)
+      this._lengthInMs = roundAudioProperty(length);
+      this._bitrate = length > 0 && fitsAudioProperty(length) && streamLength > 0
+        ? roundAudioProperty((streamLength * 8.0) / length)
         : 0;
     }
 

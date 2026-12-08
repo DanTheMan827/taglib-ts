@@ -1,5 +1,5 @@
 /** @packageDocumentation Audio properties for MP4/M4A/AAC/ALAC files. */
-import { AudioProperties } from "../audioProperties.js";
+import { AudioProperties, roundAudioProperty } from "../audioProperties.js";
 import { ByteVector, StringType } from "../byteVector.js";
 import type { IOStream } from "../toolkit/ioStream.js";
 import { ReadStyle } from "../toolkit/types.js";
@@ -165,7 +165,7 @@ export class Mp4Properties extends AudioProperties {
     }
 
     if (unit > 0 && length > 0) {
-      this._lengthMs = Math.round((length * 1000) / unit);
+      this._lengthMs = roundAudioProperty((length * 1000) / unit);
     }
 
     // Read codec from stsd

@@ -1,6 +1,6 @@
 /** @packageDocumentation Audio properties for Musepack (MPC) streams. Parses SV4–SV8 headers. */
 
-import { AudioProperties } from "../audioProperties.js";
+import { AudioProperties, fitsAudioProperty, roundAudioProperty } from "../audioProperties.js";
 import { ByteVector, StringType } from "../byteVector.js";
 import type { offset_t, ReadStyle } from "../toolkit/types.js";
 import type { MpcFile } from "./mpcFile.js";
@@ -306,8 +306,8 @@ export class MpcProperties extends AudioProperties {
         const frameCount = this._sampleFrames - begSilence;
         if (frameCount > 0 && this._sampleRate > 0) {
           const length = (frameCount * 1000.0) / this._sampleRate;
-          this._lengthInMs = Math.round(length);
-          this._bitrate = Math.round((streamLength * 8.0) / length);
+          this._lengthInMs = roundAudioProperty(length);
+          if (length > 0 && fitsAudioProperty(length)) this._bitrate = roundAudioProperty((streamLength * 8.0) / length);
         }
       } else if (pt0 === 0x52 && pt1 === 0x47) {
         // "RG" – Replay Gain
@@ -416,10 +416,10 @@ export class MpcProperties extends AudioProperties {
 
     if (this._sampleFrames > 0 && this._sampleRate > 0) {
       const length = (this._sampleFrames * 1000.0) / this._sampleRate;
-      this._lengthInMs = Math.round(length);
+      this._lengthInMs = roundAudioProperty(length);
 
       if (this._bitrate === 0) {
-        this._bitrate = Math.round((streamLength * 8.0) / length);
+        if (length > 0 && fitsAudioProperty(length)) this._bitrate = roundAudioProperty((streamLength * 8.0) / length);
       }
     }
   }

@@ -1,6 +1,6 @@
 /** @packageDocumentation Audio properties for the Ogg Opus format, parsed from the OpusHead identification header (packet 0). */
 
-import { AudioProperties } from "../../audioProperties.js";
+import { AudioProperties, fitsAudioProperty, roundAudioProperty } from "../../audioProperties.js";
 import { ByteVector, StringType } from "../../byteVector.js";
 import { ReadStyle } from "../../toolkit/types.js";
 import type { OggFile } from "../oggFile.js";
@@ -139,7 +139,7 @@ export class OpusProperties extends AudioProperties {
         const frameCount = end - start - BigInt(preSkip);
         if (frameCount > 0n) {
           const durationMs = Number(frameCount) * 1000.0 / 48000.0;
-          this._lengthInMs = Math.trunc(durationMs + 0.5);
+          this._lengthInMs = roundAudioProperty(durationMs);
 
           // Subtract the 2 mandatory Opus header packets from file length.
           let fileLengthWithoutOverhead = await file.fileLength();
@@ -148,9 +148,9 @@ export class OpusProperties extends AudioProperties {
             fileLengthWithoutOverhead -= pkt.length;
           }
 
-          if (this._lengthInMs > 0) {
-            this._bitrate = Math.trunc(
-              (fileLengthWithoutOverhead * 8.0) / durationMs + 0.5,
+          if (durationMs > 0 && fitsAudioProperty(durationMs)) {
+            this._bitrate = roundAudioProperty(
+              (fileLengthWithoutOverhead * 8.0) / durationMs,
             );
           }
         }

@@ -2,6 +2,19 @@
 
 import { ReadStyle } from "./toolkit/types.js";
 
+/** Maximum value reported by native signed audio-property fields. */
+export const MAX_AUDIO_PROPERTY = 0x7fffffff;
+
+/** Whether a nonnegative audio property can be converted using native rounding. */
+export function fitsAudioProperty(value: number, max = MAX_AUDIO_PROPERTY): boolean {
+  return value >= 0 && value + 0.5 <= max;
+}
+
+/** Native audio properties use zero for unsupported or unrepresentable values. */
+export function roundAudioProperty(value: number, max = MAX_AUDIO_PROPERTY): number {
+  return fitsAudioProperty(value, max) ? Math.trunc(value + 0.5) : 0;
+}
+
 /**
  * Abstract base class providing common audio properties such as length,
  * bitrate, sample rate, and channel count.

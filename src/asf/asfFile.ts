@@ -1,5 +1,6 @@
 /** @packageDocumentation ASF / WMA file implementation including internal object parsing hierarchy. */
 
+import { MAX_AUDIO_PROPERTY } from "../audioProperties.js";
 import { ByteVector, StringType } from "../byteVector.js";
 import { File } from "../file.js";
 import { Position, ReadStyle } from "../toolkit/types.js";
@@ -94,9 +95,10 @@ class FilePropertiesObject implements BaseObject {
     if (this.data.length < 64) return;
     const duration = this.data.toLongLong(40, false);
     const preroll = this.data.toLongLong(56, false);
-    file._properties!.setLengthInMilliseconds(
-      Math.trunc(Number(duration) / 10000.0 - Number(preroll) + 0.5),
-    );
+    const milliseconds = Number(duration) / 10000.0 - Number(preroll) + 0.5;
+    if (milliseconds > -0x80000000 && milliseconds < MAX_AUDIO_PROPERTY) {
+      file._properties!.setLengthInMilliseconds(Math.trunc(milliseconds));
+    }
   }
   render(): ByteVector { return baseRender(this); }
 }

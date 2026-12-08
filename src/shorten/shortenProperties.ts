@@ -1,6 +1,6 @@
 /** @packageDocumentation Audio properties for Shorten (.shn) lossless audio files. */
 
-import { AudioProperties } from "../audioProperties.js";
+import { AudioProperties, roundAudioProperty } from "../audioProperties.js";
 import type { ReadStyle } from "../toolkit/types.js";
 
 /**
@@ -61,12 +61,12 @@ export class ShortenProperties extends AudioProperties {
       this._bitsPerSample = values.bitsPerSample;
       this._sampleFrames = values.sampleFrames;
 
-      this._bitrate = Math.round(
-        this._sampleRate * this._bitsPerSample * this._channelCount / 1000.0 + 0.5,
+      this._bitrate = roundAudioProperty(
+        this._sampleRate * this._bitsPerSample * this._channelCount / 1000.0,
       );
       if (this._sampleRate > 0) {
-        this._lengthMs = Math.round(
-          (this._sampleFrames * 1000.0) / this._sampleRate + 0.5,
+        this._lengthMs = roundAudioProperty(
+          (this._sampleFrames * 1000.0) / this._sampleRate,
         );
       }
     }

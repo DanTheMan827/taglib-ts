@@ -1,6 +1,6 @@
 /** @packageDocumentation Audio properties for the Ogg Speex format, parsed from the Speex identification header (packet 0). */
 
-import { AudioProperties } from "../../audioProperties.js";
+import { AudioProperties, fitsAudioProperty, roundAudioProperty } from "../../audioProperties.js";
 import { ByteVector, StringType } from "../../byteVector.js";
 import { ReadStyle } from "../../toolkit/types.js";
 import type { OggFile } from "../oggFile.js";
@@ -124,7 +124,7 @@ export class SpeexProperties extends AudioProperties {
         const frameCount = last.granulePosition - first.granulePosition;
         if (frameCount > 0n) {
           const durationMs = Number(frameCount) * 1000.0 / this._sampleRate;
-          this._lengthInMs = Math.trunc(durationMs + 0.5);
+          this._lengthInMs = roundAudioProperty(durationMs);
 
           // Subtract the 2 Speex header packets from the file size.
           let fileLengthWithoutOverhead = await file.fileLength();
@@ -133,9 +133,9 @@ export class SpeexProperties extends AudioProperties {
             fileLengthWithoutOverhead -= pkt.length;
           }
 
-          if (this._lengthInMs > 0) {
-            this._bitrate = Math.trunc(
-              (fileLengthWithoutOverhead * 8.0) / durationMs + 0.5,
+          if (durationMs > 0 && fitsAudioProperty(durationMs)) {
+            this._bitrate = roundAudioProperty(
+              (fileLengthWithoutOverhead * 8.0) / durationMs,
             );
           }
         }
