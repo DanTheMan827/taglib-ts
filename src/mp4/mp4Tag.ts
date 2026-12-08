@@ -628,6 +628,20 @@ function parseFreeForm(
   return [_atomName, Mp4Item.invalid()];
 }
 
+const PNG_SIGNATURE = new ByteVector(Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a));
+const GIF_SIGNATURE = ByteVector.fromString("GIF8", StringType.Latin1);
+
+function detectCoverArtFormat(payload: ByteVector): Mp4CoverArtFormat {
+  if (payload.length >= 2 && payload.get(0) === 0xff && payload.get(1) === 0xd8) {
+    return Mp4CoverArtFormat.JPEG;
+  }
+  if (payload.startsWith(PNG_SIGNATURE)) return Mp4CoverArtFormat.PNG;
+  if (payload.length >= 6 && payload.startsWith(GIF_SIGNATURE)) return Mp4CoverArtFormat.GIF;
+  if (payload.length >= 14 && payload.get(0) === 0x42 && payload.get(1) === 0x4d
+      && payload.toUInt(6, false) === 0) return Mp4CoverArtFormat.BMP;
+  return Mp4CoverArtFormat.Unknown;
+}
+
 function parseCovr(name: string, data: ByteVector): [string, Mp4Item] {
   const arts: Mp4CoverArt[] = [];
   let pos = 0;
@@ -639,15 +653,11 @@ function parseCovr(name: string, data: ByteVector): [string, Mp4Item] {
     const flags = data.toUInt(pos + 8);
     if (atomName !== "data") break;
 
-    if (
-      flags === AtomDataType.TypeJPEG ||
-      flags === AtomDataType.TypePNG ||
-      flags === AtomDataType.TypeBMP ||
-      flags === AtomDataType.TypeGIF ||
-      flags === AtomDataType.TypeImplicit
-    ) {
-      arts.push(new Mp4CoverArt(flags as unknown as Mp4CoverArtFormat, data.mid(pos + 16, length - 16)));
-    }
+    const payload = data.mid(pos + 16, length - 16);
+    const recognized = flags === AtomDataType.TypeJPEG || flags === AtomDataType.TypePNG
+      || flags === AtomDataType.TypeBMP || flags === AtomDataType.TypeGIF || flags === AtomDataType.TypeImplicit;
+    const format = recognized ? flags as unknown as Mp4CoverArtFormat : detectCoverArtFormat(payload);
+    arts.push(new Mp4CoverArt(format, payload));
     pos += length;
   }
   return [name, arts.length > 0 ? Mp4Item.fromCoverArtList(arts) : Mp4Item.invalid()];

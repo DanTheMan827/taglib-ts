@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { Mp4Item } from "../mp4/mp4Tag.js";
+import { Mp4CoverArtFormat, Mp4Item } from "../mp4/mp4Tag.js";
 import { Mp4File } from "../mp4/mp4File.js";
 import type { Mp4Chapter } from "../mp4/mp4Chapter.js";
 import { Mp4ChapterHolder, chaptersEqual } from "../mp4/mp4Chapter.js";
@@ -116,6 +116,25 @@ describe("MP4", () => {
     if (props) {
       expect(props.codec).toBeDefined();
     }
+  });
+
+  it.each([
+    { unknown: false, format: Mp4CoverArtFormat.PNG, digest: "b69f758601ea681b335ffd4538939fb60fdbaa3b9b7df90cb9196fd5deb6c7a6" },
+    { unknown: true, format: Mp4CoverArtFormat.Unknown, digest: "5a70dd70cfddb16dec3faabc073c2ff215edbb9c035a192670969cd6fbd0c2ea" },
+  ])("retains artwork when its flags are wrong (unknown format: $unknown)", async ({ unknown, format, digest }) => {
+    // TypeScript-only test; native a100d0b2 read the same two inputs.
+    const data = new Uint8Array(readTestData("has-tags.m4a"));
+    expect(new TextDecoder().decode(data.subarray(3064, 3068))).toBe("covr");
+    expect(new TextDecoder().decode(data.subarray(3072, 3076))).toBe("data");
+    new DataView(data.buffer).setUint32(3076, 1); // UTF-8 flag instead of image format.
+    if (unknown) data.set(new TextEncoder().encode("not PNG!"), 3084);
+    const file = await Mp4File.open(new ByteVectorStream(data));
+    expect(file.isValid).toBe(true);
+    const arts = file.tag()!.item("covr")!.toCoverArtList();
+    expect(arts).toHaveLength(2);
+    expect(arts[0].format).toBe(format);
+    expect(arts[0].data.length).toBe(79);
+    expect(createHash("sha256").update(arts[0].data.data).digest("hex")).toBe(digest);
   });
 
   it("should read covr-junk file", async () => {
