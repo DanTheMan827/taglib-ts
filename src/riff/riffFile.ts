@@ -139,40 +139,10 @@ export abstract class RiffFile extends File {
   async setChunkData(name: string, data: ByteVector, overwrite: boolean = true): Promise<void> {
     if (this.readOnly) return;
 
-    if (overwrite) {
-      for (let i = 0; i < this._chunks.length; i++) {
-        if (this._chunks[i].name === name) {
-          const oldTotalSize = this._chunks[i].size + this._chunks[i].padding;
-          const newPadding = data.length % 2 !== 0 ? 1 : 0;
-
-          // Build the replacement: chunkId + size + data [+ pad]
-          const header = ByteVector.fromString(
-            name.padEnd(4, " ").substring(0, 4),
-            StringType.Latin1,
-          );
-          header.append(ByteVector.fromUInt(data.length, this._bigEndian));
-          header.append(data);
-          if (newPadding) header.append(0);
-
-          // The chunk header (8 bytes) sits right before the offset
-          const chunkHeaderOffset = this._chunks[i].offset - 8;
-          await this.insert(header, chunkHeaderOffset, 8 + oldTotalSize);
-
-          // Update stored info
-          const sizeDelta = (data.length + newPadding) - oldTotalSize;
-          this._chunks[i].size = data.length;
-          this._chunks[i].padding = newPadding;
-
-          // Shift subsequent chunk offsets
-          for (let j = i + 1; j < this._chunks.length; j++) {
-            this._chunks[j].offset += sizeDelta;
-          }
-
-          // Update outer RIFF/FORM size
-          await this.updateFileSize();
-          return;
-        }
-      }
+    const index = overwrite ? this._chunks.findIndex(chunk => chunk.name === name) : -1;
+    if (index !== -1) {
+      await this.replaceChunkAt(index, data);
+      return;
     }
 
     // Append new chunk at end of file
@@ -199,56 +169,45 @@ export abstract class RiffFile extends File {
     await this.updateFileSize();
   }
 
-  /**
-   * Remove the first chunk matching `name` from both the file and the in-memory chunk list.
-   * @param name - Four-character chunk identifier to remove.
-   */
-  async removeChunk(name: string): Promise<void> {
-    if (this.readOnly) return;
-
-    for (let i = 0; i < this._chunks.length; i++) {
-      if (this._chunks[i].name === name) {
-        const totalRemove = 8 + this._chunks[i].size + this._chunks[i].padding;
-        const chunkHeaderOffset = this._chunks[i].offset - 8;
-
-        await this.removeBlock(chunkHeaderOffset, totalRemove);
-
-        // Shift subsequent chunk offsets
-        for (let j = i + 1; j < this._chunks.length; j++) {
-          this._chunks[j].offset -= totalRemove;
-        }
-
-        this._chunks.splice(i, 1);
-        await this.updateFileSize();
-        return;
-      }
-    }
+  /** Replace the payload at an existing index without disturbing its order. */
+  protected async replaceChunkAt(index: number, data: ByteVector): Promise<void> {
+    const chunk = this._chunks[index];
+    if (this.readOnly || !chunk) return;
+    const oldSize = chunk.size + chunk.padding;
+    const padding = data.length % 2;
+    const header = ByteVector.fromString(chunk.name, StringType.Latin1);
+    header.append(ByteVector.fromUInt(data.length, this._bigEndian));
+    header.append(data);
+    if (padding) header.append(0);
+    await this.insert(header, chunk.offset - 8, 8 + oldSize);
+    const delta = data.length + padding - oldSize;
+    chunk.size = data.length;
+    chunk.padding = padding;
+    for (let i = index + 1; i < this._chunks.length; i++) this._chunks[i].offset += delta;
+    await this.updateFileSize();
   }
 
-  /**
-   * Remove ALL chunks matching `name` from both the file and the in-memory chunk list.
-   * Matches C++ `RIFF::File::removeChunk(const ByteVector &name)` which removes all occurrences.
-   * @param name - Four-character chunk identifier to remove.
-   */
+  /** Remove the chunk at an existing index. */
+  protected async removeChunkAt(index: number): Promise<void> {
+    const chunk = this._chunks[index];
+    if (this.readOnly || !chunk) return;
+    const size = 8 + chunk.size + chunk.padding;
+    await this.removeBlock(chunk.offset - 8, size);
+    this._chunks.splice(index, 1);
+    for (let i = index; i < this._chunks.length; i++) this._chunks[i].offset -= size;
+    await this.updateFileSize();
+  }
+
+  /** Remove the first chunk with the specified name. */
+  async removeChunk(name: string): Promise<void> {
+    const index = this._chunks.findIndex(chunk => chunk.name === name);
+    if (index !== -1) await this.removeChunkAt(index);
+  }
+
+  /** Remove all chunks with the specified name. */
   async removeAllChunks(name: string): Promise<void> {
-    if (this.readOnly) return;
-
-    // Iterate in reverse so that removing a chunk doesn't shift the indices of chunks still to process.
     for (let i = this._chunks.length - 1; i >= 0; i--) {
-      if (this._chunks[i].name === name) {
-        const totalRemove = 8 + this._chunks[i].size + this._chunks[i].padding;
-        const chunkHeaderOffset = this._chunks[i].offset - 8;
-
-        await this.removeBlock(chunkHeaderOffset, totalRemove);
-
-        // Shift subsequent chunk offsets (those that were after this chunk in file)
-        for (let j = i + 1; j < this._chunks.length; j++) {
-          this._chunks[j].offset -= totalRemove;
-        }
-
-        this._chunks.splice(i, 1);
-        await this.updateFileSize();
-      }
+      if (this._chunks[i].name === name) await this.removeChunkAt(i);
     }
   }
 

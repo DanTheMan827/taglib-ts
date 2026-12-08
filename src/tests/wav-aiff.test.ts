@@ -21,6 +21,26 @@ describe("WAV", () => {
     expect((await WavFile.open(stream)).tag().title).toBe("RF64 title");
   });
 
+  it("round-trips multiple DISP payloads and removes all of them", async () => {
+    // C++: test_wav.cpp – TestWAV::testDISPChunk
+    const original = readTestDataBV("empty.wav");
+    const stream = new ByteVectorStream(original);
+    const text = ByteVector.fromUInt(1, false);
+    text.append(ByteVector.fromString("Title\0", StringType.Latin1));
+    const dib = new ByteVector(Uint8Array.of(8, 0, 0, 0, 40, 0, 0, 0));
+    const wav = await WavFile.open(stream);
+    expect(wav.hasDispData).toBe(false);
+    wav.dispData = [text, dib];
+    expect(await wav.save()).toBe(true);
+    const reopened = await WavFile.open(stream);
+    expect(reopened.hasDispData).toBe(true);
+    expect(reopened.dispData.map(data => data.toHex().toString()))
+      .toEqual([text.toHex().toString(), dib.toHex().toString()]);
+    reopened.dispData = [];
+    expect(await reopened.save()).toBe(true);
+    expect(stream.data().equals(original)).toBe(true);
+  });
+
   it("should test PCM properties", async () => {
     // TypeScript-only test
     const stream = openTestStream("empty.wav");
