@@ -76,6 +76,13 @@ function parseHeader(rawFrame: ByteVector, version = 4): Id3v2FrameHeader {
 }
 
 describe("ID3v2", () => {
+  it("keeps text from frames with the ID3v2.4 per-frame unsynchronisation flag", async () => {
+    // C++: test_id3v2.cpp – TestID3v2::testUnsynchDecodeID3v24Frame
+    const file = await MpegFile.open(openTestStream("unsynch24.id3"), false);
+    expect(file.isValid).toBe(true);
+    expect(file.id3v2Tag()?.title).toBe("Hi");
+  });
+
   // =========================================================================
   // APIC (Attached Picture)
   // =========================================================================

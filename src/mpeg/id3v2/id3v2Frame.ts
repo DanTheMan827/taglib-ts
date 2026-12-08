@@ -473,7 +473,7 @@ export abstract class Id3v2Frame {
         }
         return inflated;
       }
-      if (expectedLength > data.length) return new ByteVector();
+      // Unsynchronisation can shorten the payload; mid clamps to the available bytes.
       return data.mid(0, expectedLength);
     }
 
