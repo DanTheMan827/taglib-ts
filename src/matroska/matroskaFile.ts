@@ -110,6 +110,7 @@ export interface MatroskaOpenOptions {
 export class MatroskaFile extends File {
   /** The Matroska tag for this file, or `null` if not yet parsed. */
   private _tag: MatroskaTag | null = null;
+  private _segmentTitle = "";
   /** Audio properties for this file, or `null` if not yet parsed. */
   private _properties: MatroskaProperties | null = null;
   /** Read style used during parsing, retained for lazy property construction. */
@@ -976,7 +977,7 @@ export class MatroskaFile extends File {
 
     // Parse Info
     const infoOffset = elementPositions.get(EbmlId.Info);
-    if (infoOffset !== undefined && readProperties) {
+    if (infoOffset !== undefined) {
       await this._stream.seek(infoOffset, Position.Beginning);
       const infoEl = await readElement(this._stream, segmentEnd);
       if (infoEl && infoEl.id === EbmlId.Info) {
@@ -1045,16 +1046,11 @@ export class MatroskaFile extends File {
       this._properties.setDocType(docType);
       this._properties.setDocTypeVersion(docTypeVersion);
       this._properties.setFileLength(fileLength);
-
-      if (this._tag) {
-        this._tag.segmentTitle = this._properties.title;
-      }
     }
 
-    // Ensure a tag object always exists (even if empty)
-    if (!this._tag) {
-      this._tag = new MatroskaTag();
-    }
+    // A Title in Segment Info is a fallback even on tag-only opens.
+    this._tag ??= new MatroskaTag();
+    this._tag.segmentTitle = this._segmentTitle;
 
     // In Accurate mode: validate that each SeekHead entry actually points to the
     // expected element.  Mirrors C++ SeekHead::isValid().
@@ -1220,40 +1216,29 @@ export class MatroskaFile extends File {
    * @param readProperties - Whether to populate audio properties.
    */
   private async parseInfo(infoEl: EbmlElement, readProperties: boolean): Promise<void> {
-    if (!readProperties) return;
-    if (!this._properties) {
-      this._properties = new MatroskaProperties(this._readStyle);
-    }
-
     const dataOffset = infoEl.offset + infoEl.headSize;
     const children = await readChildElements(this._stream, dataOffset, infoEl.dataSize);
+    if (!children) return;
 
-    let timestampScale = 1000000; // Default: 1ms in nanoseconds
+    const title = children.find(child => child.id === EbmlId.Title);
+    if (title) this._segmentTitle = await readStringValue(this._stream, title);
+    if (!readProperties) return;
+
+    this._properties ??= new MatroskaProperties(this._readStyle);
+    let timestampScale = 1000000;
     let duration = 0;
-    let title = "";
-
-    for (const child of children ?? []) {
-      switch (child.id) {
-        case EbmlId.TimestampScale:
-          timestampScale = await readUintValue(this._stream, child);
-          break;
-        case EbmlId.Duration:
-          duration = await readFloatValue(this._stream, child);
-          break;
-        case EbmlId.Title:
-          title = await readStringValue(this._stream, child);
-          break;
+    for (const child of children) {
+      if (child.id === EbmlId.TimestampScale) {
+        timestampScale = await readUintValue(this._stream, child);
+      } else if (child.id === EbmlId.Duration) {
+        duration = await readFloatValue(this._stream, child);
       }
     }
 
-    // Duration is in TimestampScale units; convert to milliseconds
     if (duration > 0) {
-      const durationMs = Math.round((duration * timestampScale) / 1000000);
-      this._properties.setLengthInMilliseconds(durationMs);
+      this._properties.setLengthInMilliseconds(Math.round((duration * timestampScale) / 1000000));
     }
-    if (title) {
-      this._properties.setTitle(title);
-    }
+    this._properties.setTitle(this._segmentTitle);
   }
 
   /**

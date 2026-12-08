@@ -178,6 +178,19 @@ describe("Matroska", () => {
       .toBe("407e3f401b4ad38f0f5c478ac3d9e429aed07e1c928386d9e1b7c1042b446faf");
   });
 
+  it("uses the Matroska segment title with or without audio properties", async () => {
+    // C++: test_matroska.cpp – TestMatroska::testSegmentTitleWithoutAudioProperties
+    for (const readProperties of [true, false]) {
+      const file = await openMatroskaFile("optimized.mkv", readProperties);
+      expect(file.isValid).toBe(true);
+      expect(file.audioProperties() !== null).toBe(readProperties);
+      expect(file.tag()?.title).toBe("handbrake");
+    }
+    const untitled = await openMatroskaFile("no-tags.mka", false);
+    expect(untitled.isValid).toBe(true);
+    expect(untitled.tag()?.title).toBe("");
+  });
+
   describe("Properties", () => {
     it("reads tracks and duration without the optional SeekHead", async () => {
     // TypeScript-only test
