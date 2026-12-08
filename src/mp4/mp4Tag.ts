@@ -525,12 +525,23 @@ function parseInt_(name: string, bytes: ByteVector): [string, Mp4Item] {
   return [name, Mp4Item.invalid()];
 }
 
+const strictMp4Utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** Match TagLib's String(ByteVector, UTF8) conversion for MP4 text items. */
+function decodeMp4Text(data: ByteVector): string {
+  try {
+    return strictMp4Utf8.decode(data.data).split("\0", 1)[0];
+  } catch {
+    return "";
+  }
+}
+
 function parseTextOrInt(name: string, bytes: ByteVector): [string, Mp4Item] {
   const atomData = parseData2(bytes, -1, false);
   if (atomData.length > 0) {
     const val = atomData[0];
     if (val.type === AtomDataType.TypeUTF8) {
-      return [name, Mp4Item.fromStringList([val.data.toString(StringType.UTF8)])];
+      return [name, Mp4Item.fromStringList([decodeMp4Text(val.data)])];
     }
     return [name, Mp4Item.fromInt(val.data.toShort())];
   }
@@ -598,7 +609,7 @@ function parseText(
 ): [string, Mp4Item] {
   const data = parseDataVectors(bytes, expectedFlags);
   if (data.length > 0) {
-    const values = data.map(d => d.toString(StringType.UTF8));
+    const values = data.map(decodeMp4Text);
     return [name, Mp4Item.fromStringList(values)];
   }
   return [name, Mp4Item.invalid()];

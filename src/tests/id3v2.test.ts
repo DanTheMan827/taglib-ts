@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ByteVector, StringType } from "../byteVector.js";
 import {
@@ -1430,6 +1431,9 @@ describe("ID3v2", () => {
       expect(picture.pictureType).toBe(PictureType.Other);
       expect(picture.description).toBe("");
       expect(picture.picture.length).toBe(142);
+      // The extracted bitmap exactly matches the native TagLib result at f151d86.
+      expect(createHash("sha256").update(picture.picture.data).digest("hex"))
+        .toBe("7952067c2f9c7cc5239c4a9ad7e0deb5488c469b7d30575c88d30d499bf8c955");
     });
 
     it("reads the complete title after per-frame ID3v2.4 unsynchronisation", async () => {

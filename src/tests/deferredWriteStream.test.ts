@@ -1,4 +1,5 @@
 /** @packageDocumentation Port of the upstream DeferredWriteStream test cases. */
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ByteVector } from "../byteVector.js";
 import { Mp4File } from "../mp4/mp4File.js";
@@ -165,5 +166,8 @@ describe("DeferredWriteStream", () => {
     expect(deferred.bytesToMove()).toBeGreaterThanOrEqual(original.length - mdat);
     expect(await deferred.commit()).toBe(true);
     expect(backing.data().equals(immediate.data())).toBe(true);
+    // Whole-file digest from the matching native test at f151d86.
+    expect(createHash("sha256").update(backing.data().data).digest("hex"))
+      .toBe("e29f64bbc351dc799a00f6d65570325384e4448c742c9003d0348b0fefac7460");
   });
 });

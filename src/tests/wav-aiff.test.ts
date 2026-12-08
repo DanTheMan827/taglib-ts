@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ApeTag } from "../ape/apeTag.js";
 import { RiffInfoTag } from "../riff/infoTag.js";
@@ -366,6 +367,11 @@ describe("WAV", () => {
     file.infoTag.title = "INFO Title";
     expect(await file.save()).toBe(true);
 
+    // Whole-file digests from the native cases at f151d86 with the validator's UTF-8 ID3 setting.
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe(fixture === "trailing APE tag"
+        ? "08b7aa5aec22a93b46b4bd5487ecce35f618d00ea09e450afff370f510fc533d"
+        : "2f6077c09ccf68d503165020588a46d76618d92f5b3ae8c6be97ebce7a61a7c9");
     const decoded = await WavFile.open(stream);
     expect(decoded.id3v2Tag?.title).toBe("ID3v2 Title");
     expect(decoded.infoTag.title).toBe("INFO Title");
