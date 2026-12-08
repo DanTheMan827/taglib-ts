@@ -253,7 +253,9 @@ export async function readChildElements(
     }
     const element = await readElement(stream, endOffset);
     if (!element || !remaining.take()) break;
-    children.push(element);
+    // Invalid float payload lengths do not invalidate their siblings.
+    const float = element.id === EbmlId.Duration || element.id === EbmlId.SamplingFrequency;
+    if (!float || [0, 4, 8].includes(element.dataSize)) children.push(element);
     await skipElement(stream, element);
   }
   return children;
@@ -271,7 +273,8 @@ export async function readElementData(stream: IOStream, element: EbmlElement): P
  * Read an unsigned integer element value (1-8 bytes, big-endian).
  */
 export async function readUintValue(stream: IOStream, element: EbmlElement): Promise<number> {
-  const data = await readElementData(stream, element);
+  await stream.seek(element.offset + element.headSize, Position.Beginning);
+  const data = await stream.readBlock(Math.min(8, element.dataSize));
   if (data.length === 0) return 0;
   let value = 0;
   for (let i = 0; i < data.length; i++) {
