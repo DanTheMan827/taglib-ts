@@ -1,6 +1,7 @@
 /** @packageDocumentation Nero-style MP4 chapter support (chpl atom at moov/udta/chpl). */
 import { ByteVector, StringType } from "../byteVector.js";
 import type { IOStream } from "../toolkit/ioStream.js";
+import type { Mp4Atoms } from "./mp4Atoms.js";
 import { chaptersEqual, Mp4ChapterHolder, type Mp4Chapter } from "./mp4Chapter.js";
 import {
   parseAtoms,
@@ -124,11 +125,12 @@ export class NeroChapters extends Mp4ChapterHolder {
    * Returns the chapter list, reading from disk on first call.
    *
    * @param stream - The MP4 file stream.
+   * @param parsedAtoms - Up-to-date atoms already parsed by the file, when available.
    * @returns The chapter list (start times in ms).
    */
-  override async getChapters(stream: IOStream): Promise<Mp4Chapter[]> {
+  override async getChapters(stream: IOStream, parsedAtoms?: Mp4Atoms): Promise<Mp4Chapter[]> {
     if (!this._loaded) {
-      await this.read(stream);
+      await this.read(stream, parsedAtoms);
       this._loaded = true;
       this._modified = false;
     }
@@ -139,13 +141,14 @@ export class NeroChapters extends Mp4ChapterHolder {
    * Reads Nero chapters from the `moov/udta/chpl` atom.
    *
    * @param stream - The MP4 file stream.
+   * @param parsedAtoms - Up-to-date atoms already parsed by the file, when available.
    * @returns `true` if a `chpl` atom was found and parsed.
    */
-  override async read(stream: IOStream): Promise<boolean> {
+  override async read(stream: IOStream, parsedAtoms?: Mp4Atoms): Promise<boolean> {
     this._modified = false;
     this._chapters = [];
 
-    const atoms = await parseAtoms(stream);
+    const atoms = parsedAtoms ?? await parseAtoms(stream);
     const chpl = atoms.find("moov", "udta", "chpl");
     if (!chpl) return false;
 

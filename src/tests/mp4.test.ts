@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { ByteVector } from "../byteVector.js";
 import { Mp4Atoms } from "../mp4/mp4Atoms.js";
 import { renderAtom, updateParentSizes } from "../mp4/mp4AtomHelpers.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Mp4CoverArtFormat, Mp4Item } from "../mp4/mp4Tag.js";
 import { Mp4File } from "../mp4/mp4File.js";
 import { Mp4Codec } from "../mp4/mp4Properties.js";
@@ -1089,5 +1089,33 @@ describe("MP4 rating property", () => {
     const reopened = await Mp4File.open(stream);
     expect(reopened.tag()!.item("rate")?.toStringList()).toEqual(["80"]);
     expect(reopened.properties().get("RATING")).toEqual(["80"]);
+  });
+});
+
+describe("Lazy MP4 chapter atom reuse", () => {
+  it("uses the opening tree until a save may have moved Nero chapters", async () => {
+    // C++: TestMP4::testReadingChaptersAfterSave in test_mp4.cpp (upstream 96970251).
+    const stream = openMutableMp4Stream("has-tags.m4a");
+    const nero = [{ title: "Nero 1", startTime: 0 }, { title: "Nero 2", startTime: 10000 }];
+    const qt = [{ title: "QT 1", startTime: 0 }, { title: "QT 2", startTime: 20000 }];
+    const initial = await Mp4File.open(stream);
+    initial.setNeroChapters(nero);
+    expect(await initial.save()).toBe(true);
+
+    const readOnly = await Mp4File.open(stream);
+    const parse = vi.spyOn(Mp4Atoms, "create");
+    try {
+      expect(await readOnly.neroChapters()).toEqual(nero);
+      await readOnly.qtChapters();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+
+    const modified = await Mp4File.open(stream);
+    modified.setQtChapters(qt);
+    expect(await modified.save()).toBe(true);
+    expect(await modified.neroChapters()).toEqual(nero);
+    expect(await modified.qtChapters()).toEqual(qt);
   });
 });
