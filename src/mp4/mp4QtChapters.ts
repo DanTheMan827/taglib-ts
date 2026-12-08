@@ -67,6 +67,17 @@ interface TrackInfo {
   trackId: number;
 }
 
+/** Read the track ID only if the version's complete fixed field is present. */
+async function readTrackId(stream: IOStream, trak: Mp4Atom): Promise<number | null> {
+  const tkhd = trak.find("tkhd");
+  if (!tkhd) return null;
+  await stream.seek(tkhd.offset);
+  const data = await stream.readBlock(Math.min(tkhd.length, 32));
+  if (data.length < 9) return null;
+  const idOffset = data.get(8) === 1 ? 28 : 20;
+  return data.length >= idOffset + 4 ? data.toUInt(idOffset) : null;
+}
+
 /** Finds the first audio track (`soun` handler). */
 async function findAudioTrack(stream: IOStream, atoms: Mp4Atoms): Promise<TrackInfo> {
   const info: TrackInfo = { trak: null, trackId: 0 };
@@ -81,18 +92,10 @@ async function findAudioTrack(stream: IOStream, atoms: Mp4Atoms): Promise<TrackI
     const data = await stream.readBlock(hdlr.length);
     if (!data.containsAt(ByteVector.fromString("soun", StringType.Latin1), 16)) continue;
 
+    const trackId = await readTrackId(stream, trak);
+    if (trackId === null) continue;
     info.trak = trak;
-    const tkhd = trak.find("tkhd");
-    if (tkhd) {
-      await stream.seek(tkhd.offset);
-      const tkhdData = await stream.readBlock(tkhd.length);
-      const tkVersion = tkhdData.get(8);
-      if (tkVersion === 1 && tkhdData.length >= 8 + 20 + 4) {
-        info.trackId = tkhdData.toUInt(28);
-      } else if (tkhdData.length >= 8 + 12 + 4) {
-        info.trackId = tkhdData.toUInt(20);
-      }
-    }
+    info.trackId = trackId;
     return info;
   }
   return info;
@@ -107,6 +110,7 @@ async function getNextTrackId(stream: IOStream, atoms: Mp4Atoms): Promise<number
 
   await stream.seek(mvhd.offset);
   const data = await stream.readBlock(mvhd.length);
+  if (data.length < 9) return 0;
   const version = data.get(8);
   const nextTrackIdOffset = version === 1 ? 116 : 104;
   if (data.length >= nextTrackIdOffset + 4) return data.toUInt(nextTrackIdOffset);
@@ -122,6 +126,7 @@ async function setNextTrackId(stream: IOStream, atoms: Mp4Atoms, newId: number):
 
   await stream.seek(mvhd.offset);
   const data = await stream.readBlock(mvhd.length);
+  if (data.length < 9) return;
   const version = data.get(8);
   const nextTrackIdOffset = version === 1 ? 116 : 104;
   if (data.length >= nextTrackIdOffset + 4) {
@@ -151,26 +156,16 @@ async function findChapterTrak(
       if (header.length < 8) break;
 
       const boxSize = header.toUInt();
-      if (boxSize < 8) break;
+      if (boxSize < 8 || boxSize > trefEnd - boxStart) break;
 
       const boxName = header.mid(4, 4).toString(StringType.Latin1);
       if (boxName === "chap" && boxSize >= 12) {
-        const refData = await stream.readBlock(boxSize - 8);
+        const refData = await stream.readBlock(4);
+        if (refData.length < 4) break;
         const refTrackId = refData.toUInt();
 
         for (const t of moov.findAll("trak")) {
-          const tkhd = t.find("tkhd");
-          if (!tkhd) continue;
-
-          await stream.seek(tkhd.offset);
-          const tkhdData = await stream.readBlock(tkhd.length);
-          if (tkhdData.length < 24) continue;
-
-          const version = tkhdData.get(8);
-          const tid = version === 1 && tkhdData.length >= 32
-            ? tkhdData.toUInt(28)
-            : tkhdData.toUInt(20);
-
+          const tid = await readTrackId(stream, t);
           if (tid === refTrackId) return t;
         }
       }
@@ -460,7 +455,7 @@ async function findTrefEntry(
     if (header.length < 8) break;
     const length = header.toUInt();
     if (length < 8 || length > end - offset) break;
-    if (header.mid(4, 4).toString(StringType.Latin1) === type) return { offset, length };
+    if (length >= 12 && header.mid(4, 4).toString(StringType.Latin1) === type) return { offset, length };
     offset += length;
   }
   return null;
@@ -650,6 +645,14 @@ async function removeAudioTref(
 
     const removeTref = chap.length + tref.headerSize === tref.length;
     const removed = removeTref ? { offset: tref.offset, length: tref.length } : chap;
+    // Chapter-reference removal only supports ordinary 32-bit parent headers.
+    await stream.seek(tref.offset);
+    const trefSize = (await stream.readBlock(4)).toUInt();
+    await stream.seek(audioTrak.offset);
+    const trackSize = (await stream.readBlock(4)).toUInt();
+    if (trefSize !== tref.length || trackSize !== audioTrak.length
+        || trefSize < removed.length || trackSize < removed.length) return null;
+
     const parents = [...atoms.path("moov"), audioTrak];
     if (!removeTref) parents.push(tref);
     await updateParentSizes(stream, parents, -removed.length);
