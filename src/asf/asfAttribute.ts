@@ -190,7 +190,10 @@ export class AsfAttribute {
    * @param kind 0 = extended content descriptor, 1 = metadata, 2 = metadata library
    * @returns the attribute name
    */
-  async parse(file: File, kind = 0): Promise<string> {
+  async parse(file: File, kind = 0, end?: number): Promise<string> {
+    const limit = end ?? await file.fileLength();
+    const fits = async (size: number): Promise<boolean> => size <= limit - await file.tell();
+    if (!await fits(kind === 0 ? 6 : 12)) return "";
     let size: number;
     let nameLength: number;
     let name: string;
@@ -200,6 +203,7 @@ export class AsfAttribute {
     if (kind === 0) {
       // Extended content descriptor
       nameLength = (await readWORD(file)).value;
+      if (!await fits(nameLength + 4)) { await file.seek(limit); return ""; }
       name = await readString(file, nameLength);
       this._type = (await readWORD(file)).value as AsfAttributeType;
       size = (await readWORD(file)).value;
@@ -213,8 +217,22 @@ export class AsfAttribute {
       nameLength = (await readWORD(file)).value;
       this._type = (await readWORD(file)).value as AsfAttributeType;
       size = (await readDWORD(file)).value;
+      if (!await fits(nameLength)) { await file.seek(limit); return ""; }
       name = await readString(file, nameLength);
     }
+
+    const start = await file.tell();
+    if (size > limit - start) { await file.seek(limit); return ""; }
+    const valueEnd = start + size;
+    if (this._type < AsfAttributeType.UnicodeType || this._type > AsfAttributeType.GuidType) {
+      await file.seek(valueEnd);
+      return "";
+    }
+    const numericWidth = this._type === AsfAttributeType.WordType ? 2
+      : this._type === AsfAttributeType.QWordType ? 8
+      : this._type === AsfAttributeType.DWordType ? 4
+      : this._type === AsfAttributeType.BoolType ? (kind === 0 ? 4 : 2) : 0;
+    if (size < numericWidth) { await file.seek(valueEnd); return ""; }
 
     switch (this._type) {
       case AsfAttributeType.WordType:
@@ -255,6 +273,7 @@ export class AsfAttribute {
       }
     }
 
+    await file.seek(valueEnd);
     return name;
   }
 

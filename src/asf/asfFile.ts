@@ -157,18 +157,33 @@ class ContentDescriptionObject implements BaseObject {
   }
 }
 
+/** Read attributes without crossing the end of their containing ASF object. */
+async function readAsfAttributes(file: AsfFile, objectSize: bigint, kind: number): Promise<void> {
+  const start = await file.tell();
+  if (objectSize < 26n || objectSize - 24n > BigInt(await file.fileLength() - start)) {
+    file.setFileInvalid();
+    return;
+  }
+  const end = start + Number(objectSize - 24n);
+  const count = (await readWORD(file)).value;
+  for (let i = 0; i < count; i++) {
+    const before = await file.tell();
+    const minimum = kind === 0 ? 6 : 12;
+    if (end - before < minimum) { file.setFileInvalid(); break; }
+    const attribute = new AsfAttribute();
+    const name = await attribute.parse(file, kind, end);
+    if (name) file._tag!.addAttribute(name, attribute);
+  }
+  await file.seek(end);
+}
+
 /** Parses/renders the Extended Content Description Object (arbitrary attribute list). */
 class ExtendedContentDescriptionObject implements BaseObject {
   data = new ByteVector();
   attributeData: ByteVector[] = [];
   guid(): ByteVector { return extendedContentDescriptionGuid; }
-  async parse(file: AsfFile): Promise<void> {
-    let count = (await readWORD(file)).value;
-    while (count-- > 0) {
-      const attribute = new AsfAttribute();
-      const name = await attribute.parse(file);
-      file._tag!.addAttribute(name, attribute);
-    }
+  async parse(file: AsfFile, size: bigint): Promise<void> {
+    await readAsfAttributes(file, size, 0);
   }
   render(): ByteVector {
     this.data = new ByteVector();
@@ -186,13 +201,8 @@ export class MetadataObject implements BaseObject {
   data = new ByteVector();
   attributeData: ByteVector[] = [];
   guid(): ByteVector { return metadataGuid; }
-  async parse(file: AsfFile): Promise<void> {
-    let count = (await readWORD(file)).value;
-    while (count-- > 0) {
-      const attribute = new AsfAttribute();
-      const name = await attribute.parse(file, 1);
-      file._tag!.addAttribute(name, attribute);
-    }
+  async parse(file: AsfFile, size: bigint): Promise<void> {
+    await readAsfAttributes(file, size, 1);
   }
   render(): ByteVector {
     this.data = new ByteVector();
@@ -211,13 +221,8 @@ export class MetadataLibraryObject implements BaseObject {
   data = new ByteVector();
   attributeData: ByteVector[] = [];
   guid(): ByteVector { return metadataLibraryGuid; }
-  async parse(file: AsfFile): Promise<void> {
-    let count = (await readWORD(file)).value;
-    while (count-- > 0) {
-      const attribute = new AsfAttribute();
-      const name = await attribute.parse(file, 2);
-      file._tag!.addAttribute(name, attribute);
-    }
+  async parse(file: AsfFile, size: bigint): Promise<void> {
+    await readAsfAttributes(file, size, 2);
   }
   render(): ByteVector {
     this.data = new ByteVector();
@@ -235,18 +240,26 @@ class HeaderExtensionObject implements BaseObject {
   data = new ByteVector();
   objects: BaseObject[] = [];
   guid(): ByteVector { return headerExtensionGuid; }
-  async parse(file: AsfFile): Promise<void> {
+  async parse(file: AsfFile, size: bigint): Promise<void> {
+    if (size < 46n) { file.setFileInvalid(); return; }
+    const end = await file.tell() + Number(size - 24n);
     await file.seek(18, Position.Current);
-    const dataSize = (await readDWORD(file)).value;
+    const dataSizeResult = await readDWORD(file);
+    const dataSize = dataSizeResult.value;
+    if (!dataSizeResult.ok || BigInt(dataSize) > size - 46n) { file.setFileInvalid(); return; }
     let dataPos = 0;
     while (dataPos < dataSize) {
+      if (this.objects.length >= 50_000 || dataSize - dataPos < 24) {
+        file.setFileInvalid();
+        break;
+      }
       const uid = await file.readBlock(16);
       if (uid.length !== 16) {
         file.setFileInvalid();
         break;
       }
       const sizeResult = await readQWORD(file);
-      if (!sizeResult.ok || sizeResult.value < 0n || sizeResult.value > BigInt(dataSize - dataPos)) {
+      if (!sizeResult.ok || sizeResult.value < 24n || sizeResult.value > BigInt(dataSize - dataPos)) {
         file.setFileInvalid();
         break;
       }
@@ -262,10 +275,13 @@ class HeaderExtensionObject implements BaseObject {
       } else {
         obj = new UnknownObject(uid);
       }
+      const childEnd = await file.tell() + Number(sizeResult.value - 24n);
       await obj.parse(file, sizeResult.value);
+      await file.seek(childEnd);
       this.objects.push(obj);
       dataPos += Number(sizeResult.value);
     }
+    await file.seek(end);
   }
   render(file: AsfFile): ByteVector {
     this.data = new ByteVector();
@@ -542,6 +558,12 @@ export class AsfFile extends File {
         break;
       }
       const size = sizeResult.value;
+      const payloadStart = await this.tell();
+      if (size < 24n || size - 24n > this._headerSize - BigInt(payloadStart)) {
+        this._valid = false;
+        break;
+      }
+      const objectEnd = payloadStart + Number(size - 24n);
 
       let obj: BaseObject;
       if (guid.equals(filePropertiesGuid)) {
@@ -571,6 +593,8 @@ export class AsfFile extends File {
       }
 
       await obj.parse(this, size);
+      if (await this.tell() > objectEnd) { this._valid = false; break; }
+      await this.seek(objectEnd);
       this._objects.push(obj);
     }
 
