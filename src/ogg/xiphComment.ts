@@ -331,7 +331,8 @@ export class XiphComment extends Tag {
         ByteVector.fromString(b64, StringType.Latin1),
       );
       if (raw.length > 0) {
-        pics.push(FlacPicture.parse(raw));
+        const picture = FlacPicture.parse(raw);
+        if (picture.isValid) pics.push(picture);
       }
     }
     return pics;

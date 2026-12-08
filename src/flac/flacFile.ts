@@ -612,7 +612,7 @@ export class FlacFile extends File {
         if (numColorsV) pic.numColors = numColorsV.toInt();
         const colorDepthV = m.get("colorDepth");
         if (colorDepthV) pic.colorDepth = colorDepthV.toInt();
-        this._pictures.push(pic);
+        if (pic.isValid) this._pictures.push(pic);
       }
       return true;
     }

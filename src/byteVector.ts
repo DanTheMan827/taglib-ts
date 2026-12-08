@@ -434,7 +434,8 @@ export class ByteVector {
    * are zero). This matches the C++ TagLib behaviour for partial reads.
    */
   private readUnsigned(offset: number, maxBytes: number, msbFirst: boolean): number {
-    const available = Math.max(0, Math.min(maxBytes, this._data.length - offset));
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= this._data.length) return 0;
+    const available = Math.min(maxBytes, this._data.length - offset);
     if (available <= 0) return 0;
 
     let value = 0;
@@ -454,7 +455,8 @@ export class ByteVector {
    * Same as readUnsigned but returns a BigInt, supporting up to 8 bytes.
    */
   private readUnsignedBig(offset: number, maxBytes: number, msbFirst: boolean): bigint {
-    const available = Math.max(0, Math.min(maxBytes, this._data.length - offset));
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= this._data.length) return 0n;
+    const available = Math.min(maxBytes, this._data.length - offset);
     if (available <= 0) return 0n;
 
     let value = 0n;
