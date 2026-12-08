@@ -33,6 +33,22 @@ async function openMatroskaFile(
 
 describe("Matroska", () => {
   describe("Properties", () => {
+    it("reads tracks and duration without the optional SeekHead", async () => {
+    // TypeScript-only test
+      const bytes = new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "no-tags.mka")));
+      // Replace the complete optional SeekHead with an equal-size Void.
+      expect([...bytes.subarray(52, 57)]).toEqual([0x11, 0x4d, 0x9b, 0x74, 0xab]);
+      bytes.fill(0, 54, 100);
+      bytes.set([0xec, 0xae], 52);
+      const file = await MatroskaFile.open(new ByteVectorStream(bytes), true, ReadStyle.Accurate);
+      expect(file.isValid).toBe(true);
+      // Independently checked with native e589efd0 on the same fixture.
+      expect(file.audioProperties()?.lengthInMilliseconds).toBe(444);
+      expect(file.audioProperties()?.bitrate).toBe(223);
+      expect(file.audioProperties()?.sampleRate).toBe(44100);
+      expect(file.audioProperties()?.channels).toBe(2);
+    });
+
     it("should read MKA properties", async () => {
       // C++: test_matroska.cpp – TestMatroska::testPropertiesMka
       const f = await openMatroskaFile("no-tags.mka");

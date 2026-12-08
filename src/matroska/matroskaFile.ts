@@ -536,15 +536,8 @@ export class MatroskaFile extends File {
 
     for (const child of children) {
       if (child.id === EbmlId.Seek) {
-        const seekChildren = await readChildElements(
-          this._stream, child.offset + child.headSize, child.dataSize,
-        );
-        let seekId = 0, seekPos = 0;
-        for (const sc of seekChildren) {
-          if (sc.id === EbmlId.SeekID) seekId = await readUintValue(this._stream, sc);
-          if (sc.id === EbmlId.SeekPosition) seekPos = await readUintValue(this._stream, sc);
-        }
-        if (seekId) result.set(seekId, seekPos);
+        const entry = await this.readSeekFields(child);
+        if (entry) result.set(entry.id, entry.position);
       }
     }
     return result;
@@ -1188,26 +1181,26 @@ export class MatroskaFile extends File {
     seekEl: EbmlElement,
     positions: Map<number, number>,
   ): Promise<void> {
-    const dataOffset = seekEl.offset + seekEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, seekEl.dataSize);
+    const entry = await this.readSeekFields(seekEl);
+    if (entry && Number.isSafeInteger(segmentDataOffset + entry.position)) {
+      positions.set(entry.id, segmentDataOffset + entry.position);
+    }
+  }
 
-    let seekId = 0;
-    let seekPosition = 0;
-
+  /** Read the first usable ID and position of an individual SeekHead entry. */
+  private async readSeekFields(seekEl: EbmlElement): Promise<{ id: number; position: number } | null> {
+    const children = await readChildElements(this._stream, seekEl.offset + seekEl.headSize, seekEl.dataSize);
+    let id = 0;
+    let position: number | undefined;
     for (const child of children) {
-      switch (child.id) {
-        case EbmlId.SeekID:
-          seekId = await readUintValue(this._stream, child);
-          break;
-        case EbmlId.SeekPosition:
-          seekPosition = await readUintValue(this._stream, child);
-          break;
+      if (child.id === EbmlId.SeekID && id === 0 && child.dataSize === 4) {
+        id = await readUintValue(this._stream, child);
+      } else if (child.id === EbmlId.SeekPosition && position === undefined && child.dataSize <= 8) {
+        const value = await readUintValue(this._stream, child);
+        if (Number.isSafeInteger(value) && value >= 0) position = value;
       }
     }
-
-    if (seekId) {
-      positions.set(seekId, segmentDataOffset + seekPosition);
-    }
+    return id !== 0 && position !== undefined ? { id, position } : null;
   }
 
   /**
