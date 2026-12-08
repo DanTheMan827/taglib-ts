@@ -592,13 +592,14 @@ async function resolveSampleOffsets(
   const sampleOffsets: number[] = [];
   let sampleIndex = 0;
 
+  let stscIndex = 0;
   for (let chunkIdx = 0; chunkIdx < chunkOffsets.length; chunkIdx++) {
     const chunkNum = chunkIdx + 1;
-    let samplesInChunk = stscEntries[0].samplesPerChunk;
-    for (const e of stscEntries) {
-      if (e.firstChunk <= chunkNum) samplesInChunk = e.samplesPerChunk;
-      else break;
+    while (stscIndex + 1 < stscEntries.length &&
+      stscEntries[stscIndex + 1].firstChunk <= chunkNum) {
+      ++stscIndex;
     }
+    let samplesInChunk = stscEntries[stscIndex].samplesPerChunk;
 
     const remainingSamples = sizeInfo.sampleCount - sampleIndex;
     if (remainingSamples === 0) break;
