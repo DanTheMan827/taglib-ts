@@ -190,7 +190,8 @@ export class RelativeVolumeFrame extends Id3v2Frame {
 
     // Parse channel blocks
     while (offset + 4 <= data.length) {
-      const channelType = data.get(offset) as ChannelType;
+      const type = data.get(offset);
+      const channelType = type <= ChannelType.Subwoofer ? type : ChannelType.Other;
       offset += 1;
 
       // Volume adjustment: signed 16-bit big-endian

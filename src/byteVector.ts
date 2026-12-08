@@ -11,6 +11,13 @@ export enum StringType {
   UTF16LE = 4,
 }
 
+/** Map a file's encoding byte to a supported encoding, defaulting to Latin-1. */
+export function stringTypeFromByte(value: number): StringType {
+  return value >= StringType.Latin1 && value <= StringType.UTF16LE
+    ? value as StringType
+    : StringType.Latin1;
+}
+
 const textEncoder = new TextEncoder();
 const textDecoderUtf8 = new TextDecoder("utf-8");
 

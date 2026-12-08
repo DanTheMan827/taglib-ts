@@ -90,7 +90,8 @@ export class FlacPicture {
       return pic;
     }
 
-    pic.pictureType = data.toUInt(pos, true);
+    const type = data.toUInt(pos, true);
+    pic.pictureType = type <= FlacPictureType.publisherLogotype ? type : FlacPictureType.other;
     pos += 4;
 
     const mimeLen = data.toUInt(pos, true);

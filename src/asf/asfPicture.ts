@@ -214,7 +214,8 @@ export class AsfPicture {
     if (bytes.length < 9) return;
 
     let pos = 0;
-    this._type = bytes.get(0) as AsfPictureType;
+    const type = bytes.get(0);
+    this._type = type <= 20 ? type : AsfPictureType.Other;
     pos++;
 
     const dataLen = bytes.toUInt(pos, false);

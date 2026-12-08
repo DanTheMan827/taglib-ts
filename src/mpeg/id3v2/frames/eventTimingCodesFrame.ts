@@ -128,7 +128,8 @@ export class EventTimingCodesFrame extends Id3v2Frame {
   protected parseFields(data: ByteVector, _version: number): void {
     if (data.length < 1) return;
 
-    this._timestampFormat = data.get(0);
+    const timestampFormat = data.get(0);
+    this._timestampFormat = timestampFormat <= 2 ? timestampFormat : 0;
     this._synchedEvents = [];
 
     let offset = 1;

@@ -1,5 +1,5 @@
 /** @packageDocumentation ID3v2 ownership frame (OWNE). Records purchase and ownership information. */
-import { ByteVector, StringType } from "../../../byteVector.js";
+import { ByteVector, StringType, stringTypeFromByte } from "../../../byteVector.js";
 import {
   Id3v2Frame,
   Id3v2FrameHeader,
@@ -107,7 +107,7 @@ export class OwnershipFrame extends Id3v2Frame {
   protected parseFields(data: ByteVector, _version: number): void {
     if (data.length < 1) return;
 
-    this._encoding = data.get(0) as StringType;
+    this._encoding = stringTypeFromByte(data.get(0));
     let offset = 1;
 
     // Price paid: null-terminated Latin1

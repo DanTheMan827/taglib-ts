@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { ByteVector, StringType } from "../byteVector.js";
+import { ByteVector, StringType, stringTypeFromByte } from "../byteVector.js";
 import {
   AttachedPictureFrame,
   PictureType,
@@ -74,6 +74,11 @@ function buildRawFrame(frameId: string, body: ByteVector | number[]): ByteVector
 function parseHeader(rawFrame: ByteVector, version = 4): Id3v2FrameHeader {
   return new Id3v2FrameHeader(rawFrame.mid(0, Id3v2FrameHeader.size(version)), version);
 }
+
+it("uses Latin-1 for an unsupported ID3 text encoding byte", () => {
+  expect(stringTypeFromByte(0xff)).toBe(StringType.Latin1);
+  expect(stringTypeFromByte(0x04)).toBe(StringType.UTF16LE);
+});
 
 describe("ID3v2", () => {
   // =========================================================================
