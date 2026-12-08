@@ -157,7 +157,7 @@ export class OggFlacFile extends OggFile {
     }
 
     // Search subsequent packets for the Vorbis comment block (type 4)
-    for (let i = 1; i <= numHeaderPackets; i++) {
+    for (let i = 1; i <= Math.min(numHeaderPackets, 1023); i++) {
       const pkt = await this.packet(i);
       if (pkt.length < 4) {
         continue;
