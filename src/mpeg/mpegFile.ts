@@ -423,11 +423,10 @@ export class MpegFile extends File {
       this._properties = await MpegProperties.create(this, readStyle);
     }
 
-    // Ensure at least an empty ID3v2 tag exists so that writes via the combined tag
-    // (tag.title = "...") have somewhere to go.  Do NOT auto-create ID3v1 or APE;
-    // those are only created explicitly (id3v1Tag(true) / apeTag(true)) to match
-    // C++ TagLib behaviour where tag types are not created unless asked for.
+    // Make ID3v2 available for combined-tag writes. A truly empty MPEG stream
+    // also gets ID3v1 on its first tag write, as in the native FileRef path.
     this.id3v2Tag(true);
+    if (await this.fileLength() === 0) this.id3v1Tag(true);
 
     // Build combined tag (priority: ID3v2 > APE > ID3v1)
     this.refreshCombinedTag();

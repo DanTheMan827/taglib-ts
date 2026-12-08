@@ -1,8 +1,18 @@
+import { createHash } from "node:crypto";
 /**
  * FileRef test — ported from test_fileref.cpp
  * Tests save/re-read cycle via FileRef for all supported formats.
  */
 import { describe, expect, it } from "vitest";
+import { AiffFile } from "../riff/aiff/aiffFile.js";
+import { ApeFile } from "../ape/apeFile.js";
+import { FlacFile } from "../flac/flacFile.js";
+import { MpcFile } from "../mpc/mpcFile.js";
+import { Mp4File } from "../mp4/mp4File.js";
+import { MpegFile } from "../mpeg/mpegFile.js";
+import { TrueAudioFile } from "../trueaudio/trueAudioFile.js";
+import { WavFile } from "../riff/wav/wavFile.js";
+import { WavPackFile } from "../wavpack/wavpackFile.js";
 import { MatroskaFile } from "../matroska/matroskaFile.js";
 import { FileRef } from "../fileRef.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
@@ -76,11 +86,64 @@ async function fileRefSave(filename: string, ext: string): Promise<void> {
 
 describe("FileRef", () => {
   it("opens Matroska content under an incorrect extension", async () => {
-    // TypeScript-only test
+    // C++: test_fileref.cpp – TestFileRef::testMatroskaWithOtherExtension
     const data = new Uint8Array(readTestData("no-tags.mka"));
     const ref = await FileRef.fromByteArray(data, "renamed.mp3");
     expect(ref.file()).toBeInstanceOf(MatroskaFile);
     expect(ref.isValid).toBe(true);
+  });
+
+  it.each([
+    ["has-tags.m4a", ".mp3", Mp4File],
+    ["no-tags.flac", ".mp3", FlacFile],
+    ["tagged.tta", ".aac", TrueAudioFile],
+    ["click.wv", ".mpc", WavPackFile],
+    ["click.mpc", ".ape", MpcFile],
+    ["mac-399.ape", ".wv", ApeFile],
+    ["click.wv", ".tta", WavPackFile],
+    ["noise.aif", ".wav", AiffFile],
+    ["empty.wav", ".aif", WavFile],
+  ] as const)("opens %s by content despite a final %s extension", async (fixture, ext, format) => {
+    // C++: TestFileRef::testOtherFormatsWithMPEGExtension, testOtherFormatsWithAPEExtensions,
+    // testOtherFormatsWithRIFFExtensions
+    const ref = await FileRef.fromByteArray(new Uint8Array(readTestData(fixture)), fixture + ext);
+    expect(ref.isValid).toBe(true);
+    expect(ref.file()).toBeInstanceOf(format);
+  });
+
+  it("writes a title to an empty file with an MP3 extension", async () => {
+    // C++: test_fileref.cpp – TestFileRef::testEmptyFileWithMPEGExtension
+    const ref = await FileRef.fromByteArray(new Uint8Array(), "empty.mp3");
+    expect(ref.file()).toBeInstanceOf(MpegFile);
+    ref.tag()!.title = "test title";
+    expect(await ref.save()).toBe(true);
+    const written = (ref.file()!.stream() as ByteVectorStream).data().data;
+    expect(createHash("sha256").update(written).digest("hex"))
+      .toBe("d542d2bffd159d3e8f065020109e19d7981271cce2ebcb17afdf01d18b79eb14");
+    const saved = await FileRef.fromByteArray(written, "empty.mp3");
+    expect(saved.file()).toBeInstanceOf(MpegFile);
+    expect(saved.tag()?.title).toBe("test title");
+  });
+
+  it("uses the MPEG tag for MPEG audio inside a WAVE wrapper", async () => {
+    // C++: test_fileref.cpp – TestFileRef::testMPEGInWaveWithMPEGExtension
+    const ref = await FileRef.fromByteArray(new Uint8Array(readTestData("mpeg-in-wave.wav")), "mpeg-in-wave.wav.mp3");
+    expect(ref.file()).toBeInstanceOf(MpegFile);
+    expect(ref.tag()?.title).toBe("RIFF MP3 Title");
+  });
+
+  it("writes a native-compatible FLAC tagged with an MP3 extension", async () => {
+    // C++: test_fileref.cpp – TestFileRef::testFLACWithMPEGExtensionSave
+    const ref = await FileRef.fromByteArray(new Uint8Array(readTestData("no-tags.flac")), "no-tags.flac.mp3");
+    ref.tag()!.title = "test title";
+    expect(await ref.save()).toBe(true);
+    const bytes = (ref.file()!.stream() as ByteVectorStream).data();
+    expect(bytes.mid(0, 4).toString()).toBe("fLaC");
+    expect(createHash("sha256").update(bytes.data).digest("hex"))
+      .toBe("e061dd75e1ef35a06ee55b5da9d3aa6177d29a8ffb6431e488137e63d58224a1");
+    const reopened = await FileRef.fromByteArray(bytes.data, "no-tags.flac.mp3");
+    expect(reopened.file()).toBeInstanceOf(FlacFile);
+    expect(reopened.tag()?.title).toBe("test title");
   });
 
   it("should save and re-read MP3", async () => {
