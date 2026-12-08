@@ -550,6 +550,10 @@ describe("Matroska", () => {
       expect(await f.save()).toBe(true);
 
       const data1 = (f.stream() as ByteVectorStream).data();
+      // Native 13239fde, same input, Compact mode, and rounded (representable) attachment UID.
+      expect(createHash("sha256").update(data1.data).digest("hex")).toBe(
+        "69052d740f3dcffc9be55e5626b697ef27db6bdd51780e58306d7a686c270e20",
+      );
       const f1 = await MatroskaFile.open(new ByteVectorStream(data1), true, ReadStyle.Accurate);
       expect(f1.isValid).toBe(true);
       expect(f1.tag()!.isEmpty).toBe(false);

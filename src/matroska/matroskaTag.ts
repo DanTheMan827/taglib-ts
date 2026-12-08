@@ -51,6 +51,15 @@ export interface SimpleTag {
   attachmentUid: number;
 }
 
+const TARGET_UIDS = [
+  ["trackUid", EbmlId.TagTrackUID],
+  ["editionUid", EbmlId.TagEditionUID],
+  ["chapterUid", EbmlId.TagChapterUID],
+  ["attachmentUid", EbmlId.TagAttachmentUID],
+] as const;
+type TargetUid = typeof TARGET_UIDS[number][0];
+type TargetUids = Record<TargetUid, number | bigint>;
+
 /**
  * Represents an attached file stored in a Matroska Attachments element.
  */
@@ -143,6 +152,7 @@ function translateTag(name: string, targetTypeValue: TargetTypeValue): string {
 export class MatroskaTag extends Tag {
   /** List of all SimpleTag entries parsed from or to be written to the file. */
   private _simpleTags: SimpleTag[] = [];
+  private readonly _parsedTargetUids = new WeakMap<SimpleTag, TargetUids>();
   /** List of all attached files parsed from or to be written to the file. */
   private _attachedFiles: AttachedFile[] = [];
   /** Segment title from the Info element, used as fallback for `title`. */
@@ -527,21 +537,15 @@ export class MatroskaTag extends Tag {
   /**
    * Render the Targets EBML element.
    */
-  private renderTargets(
-    ttv: TargetTypeValue,
-    trackUid: number,
-    editionUid: number,
-    chapterUid: number,
-    attachmentUid: number,
-  ): ByteVector {
+  private renderTargets(ttv: TargetTypeValue, uids: TargetUids): ByteVector {
     const children: ByteVector[] = [];
     if (ttv !== TargetTypeValue.None) {
       children.push(renderUintElement(EbmlId.TargetTypeValue, ttv));
     }
-    if (trackUid) children.push(renderUintElement(EbmlId.TagTrackUID, trackUid));
-    if (editionUid) children.push(renderUintElement(EbmlId.TagEditionUID, editionUid));
-    if (chapterUid) children.push(renderUintElement(EbmlId.TagChapterUID, chapterUid));
-    if (attachmentUid) children.push(renderUintElement(EbmlId.TagAttachmentUID, attachmentUid));
+    for (const [key, id] of TARGET_UIDS) {
+      const uid = uids[key];
+      if (uid) children.push(renderUintElement(id, uid));
+    }
     return renderEbmlElement(EbmlId.Targets, combineByteVectors(children));
   }
 
@@ -554,23 +558,22 @@ export class MatroskaTag extends Tag {
       return null;
     }
 
-    // Group simple tags by (targetTypeValue, trackUid, editionUid, chapterUid, attachmentUid)
-    type GroupKey = string;
-    const groups = new Map<GroupKey, { ttv: TargetTypeValue; trackUid: number; editionUid: number; chapterUid: number; attachmentUid: number; tags: SimpleTag[] }>();
+    // Group by exact target identifiers; different 64-bit UIDs can round to the same Number.
+    const groups = new Map<string, { ttv: TargetTypeValue; uids: TargetUids; tags: SimpleTag[] }>();
 
     for (const st of this._simpleTags) {
-      const key = `${st.targetTypeValue}:${st.trackUid}:${st.editionUid}:${st.chapterUid}:${st.attachmentUid}`;
-      if (!groups.has(key)) {
-        groups.set(key, {
-          ttv: st.targetTypeValue,
-          trackUid: st.trackUid,
-          editionUid: st.editionUid,
-          chapterUid: st.chapterUid,
-          attachmentUid: st.attachmentUid,
-          tags: [],
-        });
+      const uids: TargetUids = { trackUid: st.trackUid, editionUid: st.editionUid,
+        chapterUid: st.chapterUid, attachmentUid: st.attachmentUid };
+      const parsed = this._parsedTargetUids.get(st);
+      if (parsed) {
+        for (const [uid] of TARGET_UIDS) {
+          if (st[uid] === Number(parsed[uid])) uids[uid] = parsed[uid];
+        }
       }
-      groups.get(key)!.tags.push(st);
+      const key = `${st.targetTypeValue}:${TARGET_UIDS.map(([uid]) => uids[uid]).join(":")}`;
+      const group = groups.get(key);
+      if (group) group.tags.push(st);
+      else groups.set(key, { ttv: st.targetTypeValue, uids, tags: [st] });
     }
 
     const tagElements: ByteVector[] = [];
@@ -578,7 +581,7 @@ export class MatroskaTag extends Tag {
     // Render each group as a Tag element
     for (const group of groups.values()) {
       const tagChildren: ByteVector[] = [];
-      tagChildren.push(this.renderTargets(group.ttv, group.trackUid, group.editionUid, group.chapterUid, group.attachmentUid));
+      tagChildren.push(this.renderTargets(group.ttv, group.uids));
       for (const st of group.tags) {
         tagChildren.push(this.renderSimpleTag(st));
       }
@@ -598,9 +601,9 @@ export class MatroskaTag extends Tag {
     const fileElements: ByteVector[] = [];
     for (const af of this._attachedFiles) {
       const fileChildren: ByteVector[] = [];
-      if (af.description) fileChildren.push(renderStringElement(EbmlId.AttachedFileDescription, af.description));
       fileChildren.push(renderStringElement(EbmlId.AttachedFileName, af.fileName));
       fileChildren.push(renderStringElement(EbmlId.AttachedFileMediaType, af.mediaType));
+      if (af.description) fileChildren.push(renderStringElement(EbmlId.AttachedFileDescription, af.description));
       fileChildren.push(renderEbmlElement(EbmlId.AttachedFileData, af.data));
       fileChildren.push(renderUintElement(EbmlId.AttachedFileUID, af.uid || 1));
       fileElements.push(renderEbmlElement(EbmlId.AttachedFile, combineByteVectors(fileChildren)));
@@ -653,43 +656,30 @@ export class MatroskaTag extends Tag {
     const children = await readChildElements(stream, dataOffset, tagElement.dataSize);
 
     let targetTypeValue = TargetTypeValue.None;
-    let trackUid = 0;
-    let editionUid = 0;
-    let chapterUid = 0;
-    let attachmentUid = 0;
+    const uids: TargetUids = { trackUid: 0, editionUid: 0, chapterUid: 0, attachmentUid: 0 };
 
-    // First, parse the Targets element to get target info
     for (const child of children) {
-      if (child.id === EbmlId.Targets) {
-        const targetChildren = await readChildElements(stream,
-          child.offset + child.headSize, child.dataSize);
-        for (const tc of targetChildren) {
-          switch (tc.id) {
-            case EbmlId.TargetTypeValue:
-              targetTypeValue = (await readUintValue(stream, tc)) as TargetTypeValue;
-              break;
-            case EbmlId.TagTrackUID:
-              trackUid = await readUintValue(stream, tc);
-              break;
-            case EbmlId.TagEditionUID:
-              editionUid = await readUintValue(stream, tc);
-              break;
-            case EbmlId.TagChapterUID:
-              chapterUid = await readUintValue(stream, tc);
-              break;
-            case EbmlId.TagAttachmentUID:
-              attachmentUid = await readUintValue(stream, tc);
-              break;
-          }
+      if (child.id !== EbmlId.Targets) continue;
+      const targetChildren = await readChildElements(stream,
+        child.offset + child.headSize, child.dataSize);
+      for (const tc of targetChildren) {
+        if (tc.id === EbmlId.TargetTypeValue) {
+          targetTypeValue = (await readUintValue(stream, tc)) as TargetTypeValue;
+          continue;
+        }
+        const target = TARGET_UIDS.find(([, id]) => id === tc.id);
+        if (target && tc.dataSize <= 8) {
+          const data = await readElementData(stream, tc);
+          let uid = 0n;
+          for (const byte of data.data) uid = (uid << 8n) | BigInt(byte);
+          uids[target[0]] = uid;
         }
       }
     }
 
-    // Then parse SimpleTag elements
     for (const child of children) {
       if (child.id === EbmlId.SimpleTag) {
-        await this.parseSimpleTag(stream, child, targetTypeValue,
-          trackUid, editionUid, chapterUid, attachmentUid);
+        await this.parseSimpleTag(stream, child, targetTypeValue, uids);
       }
     }
   }
@@ -699,19 +689,13 @@ export class MatroskaTag extends Tag {
    * @param stream - The I/O stream to read from.
    * @param simpleTagElement - The SimpleTag EBML element to parse.
    * @param targetTypeValue - The target type value inherited from the parent Tag element.
-   * @param trackUid - Track UID filter from the parent Targets element.
-   * @param editionUid - Edition UID filter from the parent Targets element.
-   * @param chapterUid - Chapter UID filter from the parent Targets element.
-   * @param attachmentUid - Attachment UID filter from the parent Targets element.
+   * @param uids - Exact UID filters inherited from the parent Targets element.
    */
   private async parseSimpleTag(
     stream: IOStream,
     simpleTagElement: EbmlElement,
     targetTypeValue: TargetTypeValue,
-    trackUid: number,
-    editionUid: number,
-    chapterUid: number,
-    attachmentUid: number,
+    uids: TargetUids,
   ): Promise<void> {
     const dataOffset = simpleTagElement.offset + simpleTagElement.headSize;
     const children = await readChildElements(stream, dataOffset, simpleTagElement.dataSize);
@@ -743,18 +727,20 @@ export class MatroskaTag extends Tag {
     }
 
     if (name) {
-      this._simpleTags.push({
+      const tag: SimpleTag = {
         name,
         value,
         binaryValue,
         language,
         defaultLanguageFlag,
         targetTypeValue,
-        trackUid,
-        editionUid,
-        chapterUid,
-        attachmentUid,
-      });
+        trackUid: Number(uids.trackUid),
+        editionUid: Number(uids.editionUid),
+        chapterUid: Number(uids.chapterUid),
+        attachmentUid: Number(uids.attachmentUid),
+      };
+      this._parsedTargetUids.set(tag, uids);
+      this._simpleTags.push(tag);
     }
   }
 

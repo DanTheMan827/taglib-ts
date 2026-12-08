@@ -159,15 +159,21 @@ export interface EbmlElement {
 
 /**
  * Read the next EBML element header from the stream.
- * Returns null on failure.
+ * Returns null if the header or its payload extends beyond the enclosing range.
+ * @param stream - Stream positioned at the element ID.
+ * @param maxOffset - Exclusive boundary; defaults to the end of the stream.
  */
-export async function readElement(stream: IOStream): Promise<EbmlElement | null> {
+export async function readElement(stream: IOStream, maxOffset?: number): Promise<EbmlElement | null> {
+  const endOffset = maxOffset ?? await stream.length();
   const offset = await stream.tell();
+  if (offset >= endOffset) return null;
   const [id, idLen] = await readElementId(stream);
   if (!id) return null;
 
   const [sizeLen, dataSize] = await readVint(stream);
-  if (!sizeLen) return null;
+  if (!sizeLen || !Number.isSafeInteger(dataSize) || dataSize > endOffset - (offset + idLen + sizeLen)) {
+    return null;
+  }
 
   return {
     id,
@@ -189,7 +195,7 @@ export async function skipElement(stream: IOStream, element: EbmlElement): Promi
  */
 export async function findElement(stream: IOStream, targetId: number, maxOffset: number): Promise<EbmlElement | null> {
   while ((await stream.tell()) < maxOffset) {
-    const element = await readElement(stream);
+    const element = await readElement(stream, maxOffset);
     if (!element) return null;
     if (element.id === targetId) return element;
     await skipElement(stream, element);
@@ -205,7 +211,7 @@ export async function readChildElements(stream: IOStream, parentDataOffset: numb
   const children: EbmlElement[] = [];
   await stream.seek(parentDataOffset, Position.Beginning);
   while ((await stream.tell()) < endOffset) {
-    const element = await readElement(stream);
+    const element = await readElement(stream, endOffset);
     if (!element) break;
     children.push(element);
     await skipElement(stream, element);
@@ -344,7 +350,16 @@ export function renderStringElement(id: number, value: string): ByteVector {
 /**
  * Render an unsigned integer EBML element (big-endian, minimal byte count).
  */
-export function renderUintElement(id: number, value: number): ByteVector {
+export function renderUintElement(id: number, value: number | bigint): ByteVector {
+  if (typeof value === "bigint") {
+    const bytes: number[] = [];
+    let remaining = value;
+    do {
+      bytes.push(Number(remaining & 0xffn));
+      remaining >>= 8n;
+    } while (remaining > 0n);
+    return renderEbmlElement(id, new ByteVector(Uint8Array.from(bytes.reverse())));
+  }
   if (value === 0) {
     return renderEbmlElement(id, new ByteVector(new Uint8Array([0])));
   }
