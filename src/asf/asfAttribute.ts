@@ -263,6 +263,8 @@ export class AsfAttribute {
         break;
 
       default:
+        // Leave the stream at the next attribute, within the checked object boundary.
+        await file.seek(await file.tell() + size);
         return "";
     }
     this._type = dataType;
