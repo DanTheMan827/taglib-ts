@@ -1003,6 +1003,18 @@ describe("ID3v2", () => {
       expect(f.embeddedFrameList[0].toString()).toBe("TC1");
     });
 
+    it("renders at most 255 table of contents entries", () => {
+      // C++: test_id3v2.cpp – TestID3v2::testRenderTableOfContentsFrameWithManyChildren
+      const frame = new TableOfContentsFrame(ByteVector.fromString("T"));
+      for (let i = 0; i < 260; i++) frame.addChildElement(ByteVector.fromString("chapter" + i));
+      const rendered = frame.render(4);
+      const reread = TableOfContentsFrame.fromData(rendered, parseHeader(rendered), 4);
+      expect(reread.childElements).toHaveLength(255);
+      expect(reread.childElements[254].toString()).toBe("chapter254");
+      expect(rendered.length).toBe(14 + Array.from({ length: 255 }, (_, i) => ("chapter" + i).length + 1)
+        .reduce((a, b) => a + b, 0));
+    });
+
     it("should render table of contents frame", () => {
       // C++: test_id3v2.cpp – TestID3v2::testRenderTableOfContentsFrame
       const f = new TableOfContentsFrame(ByteVector.fromString("T", StringType.Latin1));

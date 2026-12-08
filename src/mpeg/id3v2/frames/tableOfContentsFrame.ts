@@ -198,10 +198,11 @@ export class TableOfContentsFrame extends Id3v2Frame {
     if (this._isOrdered) flags |= 0x01;
     v.append(flags);
 
-    v.append(this._childElements.length & 0xff);
+    const count = Math.min(this._childElements.length, 255);
+    v.append(count);
 
-    for (const child of this._childElements) {
-      v.append(child);
+    for (let i = 0; i < count; i++) {
+      v.append(this._childElements[i]);
       v.append(0); // null terminator
     }
 
