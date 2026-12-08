@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { FileRef } from "../fileRef.js";
+import { PropertyMap } from "../toolkit/propertyMap.js";
 import { WavFile } from "../riff/wav/wavFile.js";
 import { ByteVector, StringType } from "../byteVector.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
@@ -6,6 +9,82 @@ import { ReadStyle } from "../toolkit/types.js";
 import { openTestStream, readTestDataBV } from "./testHelper.js";
 
 describe("WAV", () => {
+  it.each([["RF64", true], ["BW64", true], ["XX64", false]] as const)(
+    "recognizes the %s WAVE signature by content",
+    async (magic, supported) => {
+      // C++: test_wav.cpp – TestWAV::testRF64IsSupported
+      const data = readTestDataBV("rf64.wav");
+      data.data.set(new TextEncoder().encode(magic));
+      const ref = await FileRef.fromByteArray(data.data, "sample.unknown");
+      expect(ref.file() instanceof WavFile).toBe(supported);
+      expect(ref.isValid).toBe(supported);
+    },
+  );
+
+  it("uses the RF64 audio size from ds64, excluding a following chunk", async () => {
+    // C++: test_wav.cpp – TestWAV::testRF64Properties
+    const data = readTestDataBV("rf64.wav");
+    data.append(ByteVector.fromString("junk", StringType.Latin1));
+    data.append(ByteVector.fromUInt(1000, false));
+    data.append(new ByteVector(new Uint8Array(1000)));
+    const file = await WavFile.open(new ByteVectorStream(data));
+    expect(file.isValid).toBe(true);
+    expect(file.audioProperties()).toMatchObject({ lengthInMilliseconds: 50, sampleRate: 48000, channels: 2 });
+  });
+
+  it("reports the full audio extent for an RF64 stream above 4 GiB", async () => {
+    // TypeScript-only test; the same header and sparse length were read by native 3ace0483.
+    const audioSize = 5 * 1024 ** 3;
+    const header = readTestDataBV("rf64.wav").mid(0, 80);
+    const sizes = new DataView(header.data.buffer, header.data.byteOffset, header.data.byteLength);
+    sizes.setBigUint64(20, BigInt(audioSize + 72), true);
+    sizes.setBigUint64(28, BigInt(audioSize), true);
+    sizes.setBigUint64(36, BigInt(audioSize / 4), true);
+    class SparseWave extends ByteVectorStream {
+      override async length(): Promise<number> { return audioSize + 80; }
+    }
+
+    const file = await WavFile.open(new SparseWave(header));
+    const dataIndex = Array.from({ length: file.chunkCount }, (_, i) => i).find(i => file.chunkName(i) === "data");
+    expect(dataIndex).toBeDefined();
+    expect(file.chunkDataSize(dataIndex!)).toBe(0xffffffff);
+    expect(file.chunkDataSize64(dataIndex!)).toBe(audioSize);
+    expect(file.audioProperties()).toMatchObject({ lengthInMilliseconds: 27962027, bitrate: 1536 });
+  });
+
+  it.each([
+    [false, "859d54836ed96f674896996b17cd5cfd91635b55c786128bb945759f56039dcd"],
+    [true, "cfee636cefe4160ce3271856c150e2f7994b3b47aa313a2f31a814c6c960844a"],
+  ] as const)("writes RF64 metadata with the correct sentinel (repair: %s)", async (repair, nativeDigest) => {
+    // C++: test_wav.cpp – TestWAV::testRF64Save and testRF64SaveRepairsClobberedSize
+    const data = readTestDataBV("rf64.wav");
+    if (repair) data.data.set(ByteVector.fromUInt(5230, false).data, 4);
+    const stream = new ByteVectorStream(data);
+    const file = await WavFile.open(stream);
+    expect(file.isValid).toBe(true);
+    if (repair) {
+      file.infoTag.title = "Title";
+    } else {
+      const props = new PropertyMap();
+      props.replace("TITLE", ["Title"]);
+      props.replace("ARTIST", ["Artist"]);
+      expect(file.setProperties(props).size).toBe(0);
+    }
+    expect(await file.save()).toBe(true);
+    const written = stream.data();
+    expect(written.length).toBeGreaterThan(data.length);
+    expect(written.toUInt(4, false)).toBe(0xffffffff);
+    expect(written.toULongLong(20, false)).toBe(BigInt(written.length - 8));
+    expect(written.toULongLong(28, false)).toBe(9600n);
+    expect(createHash("sha256").update(written.data).digest("hex")).toBe(nativeDigest);
+
+    const reopened = await WavFile.open(stream);
+    expect(reopened.isValid).toBe(true);
+    expect(reopened.tag().title).toBe("Title");
+    if (!repair) expect(reopened.tag().artist).toBe("Artist");
+    expect(reopened.audioProperties()?.lengthInMilliseconds).toBe(50);
+  });
+
   it("should test PCM properties", async () => {
     // TypeScript-only test
     const stream = openTestStream("empty.wav");

@@ -6,6 +6,7 @@ import type { offset_t } from "../toolkit/types.js";
 import type { IOStream } from "../toolkit/ioStream.js";
 
 const MAX_RIFF_CHUNK_COUNT = 50_000;
+const LONG_FORM_SIZE_SENTINEL = 0xffffffff;
 
 /**
  * Returns `true` if every byte in the four-character chunk name is a printable
@@ -48,6 +49,9 @@ export abstract class RiffFile extends File {
   private _chunks: ChunkInfo[] = [];
   /** Format identifier read from bytes 8–11 of the file header (e.g. `"WAVE"`, `"AIFF"`). */
   private _format: string = "";
+  protected _isLongForm = false;
+  private _ds64Offset: number | null = null;
+  private _dataSize64 = 0n;
 
   /**
    * Protected constructor — subclasses call this to set up the stream and endianness.
@@ -95,7 +99,12 @@ export abstract class RiffFile extends File {
    * @returns Chunk data size in bytes.
    */
   chunkDataSize(index: number): number {
-    return this._chunks[index].size;
+    return Math.min(this.chunkDataSize64(index), LONG_FORM_SIZE_SENTINEL);
+  }
+
+  /** Returns a chunk's full data size in bytes, including RF64/BW64 audio larger than 4 GiB. */
+  chunkDataSize64(index: number): number {
+    return this._chunks[index]?.size ?? 0;
   }
 
   /**
@@ -105,7 +114,7 @@ export abstract class RiffFile extends File {
    */
   async chunkData(index: number): Promise<ByteVector> {
     await this.seek(this._chunks[index].offset);
-    return await this.readBlock(this._chunks[index].size);
+    return await this.readBlock(this.chunkDataSize(index));
   }
 
   /**
@@ -267,7 +276,8 @@ export abstract class RiffFile extends File {
     }
 
     const fileId = header.mid(0, 4).toString(StringType.Latin1);
-    if (fileId !== "RIFF" && fileId !== "FORM") {
+    this._isLongForm = !this._bigEndian && (fileId === "RF64" || fileId === "BW64");
+    if (fileId !== "RIFF" && fileId !== "FORM" && !this._isLongForm) {
       this._valid = false;
       return;
     }
@@ -293,16 +303,23 @@ export abstract class RiffFile extends File {
       // Reject chunks whose 4-byte ID contains non-printable characters (< 0x20).
       if (!isValidChunkName(chunkName)) break;
 
-      let chunkSize = chunkHeader.toUInt(4, this._bigEndian);
-
-      // Clamp oversized chunks to available bytes rather than rejecting outright.
-      // Some encoders write a correct data chunk but with a slightly too-large
-      // declared size. Lenient parsers (ffmpeg, QuickTime) handle this by clamping.
-      if (pos + 8 + chunkSize > fileLen) {
-        chunkSize = fileLen - pos - 8;
+      const declaredSize = chunkHeader.toUInt(4, this._bigEndian);
+      const dataOffset = pos + 8;
+      if (this._isLongForm && this._chunks.length === 0 && chunkName === "ds64" && declaredSize >= 28) {
+        const ds64 = await this.readBlock(28);
+        if (ds64.length === 28) {
+          this._ds64Offset = dataOffset;
+          this._dataSize64 = ds64.toULongLong(8, false);
+        }
       }
 
-      const dataOffset = pos + 8;
+      // Clamp the decoded payload to the available bytes, before converting a long size to Number.
+      const available = fileLen - dataOffset;
+      const usesLongSize = this._isLongForm && chunkName === "data"
+        && declaredSize === LONG_FORM_SIZE_SENTINEL && this._dataSize64 > 0n;
+      const chunkSize = usesLongSize
+        ? (this._dataSize64 > BigInt(available) ? available : Number(this._dataSize64))
+        : Math.min(declaredSize, available);
       const padding = chunkSize % 2 !== 0 ? 1 : 0;
 
       this._chunks.push({
@@ -320,6 +337,20 @@ export abstract class RiffFile extends File {
    * Rewrites the 4-byte file-size field at byte offset 4 to reflect the current file length.
    */
   private async updateFileSize(): Promise<void> {
+    if (this._isLongForm) {
+      const first = this._chunks[0];
+      const last = this._chunks[this._chunks.length - 1];
+      if (!first || !last) return;
+      const size = last.offset + last.size + last.padding - first.offset + 12;
+      await this.seek(4);
+      await this.writeBlock(ByteVector.fromUInt(LONG_FORM_SIZE_SENTINEL, false));
+      if (this._ds64Offset !== null) {
+        await this.seek(this._ds64Offset);
+        await this.writeBlock(ByteVector.fromULongLong(BigInt(size), false));
+      }
+      return;
+    }
+
     const size = (await this.fileLength()) - 8;
     await this.seek(4);
     await this.writeBlock(ByteVector.fromUInt(size, this._bigEndian));

@@ -4,6 +4,7 @@ import { ByteVector, StringType } from "../../byteVector.js";
 import { RiffFile } from "../riffFile.js";
 import { WavProperties } from "./wavProperties.js";
 import { RiffInfoTag } from "../infoTag.js";
+import { PropertyMap } from "../../toolkit/propertyMap.js";
 import { Id3v2Tag } from "../../mpeg/id3v2/id3v2Tag.js";
 import { CombinedTag } from "../../combinedTag.js";
 import type { Tag } from "../../tag.js";
@@ -96,6 +97,18 @@ export class WavFile extends RiffFile {
    */
   tag(): Tag {
     return this._combinedTag;
+  }
+
+  override setProperties(properties: PropertyMap): PropertyMap {
+    if (!this._isLongForm) return super.setProperties(properties);
+
+    // Preserve native long-form WAV behavior: update INFO and ID3v2 in native key order.
+    const sorted = new PropertyMap();
+    for (const [key, values] of [...properties.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+      sorted.replace(key, values);
+    }
+    this.infoTag.setProperties(sorted);
+    return this._id3v2Tag?.setProperties(sorted) ?? new PropertyMap();
   }
 
   /**
@@ -285,7 +298,7 @@ export class WavFile extends RiffFile {
       if (name === "fmt " && readProperties && fmtData === null) {
         fmtData = await this.chunkData(i);
       } else if (name === "data" && readProperties && streamLength === 0) {
-        streamLength = this.chunkDataSize(i) + this.chunkPadding(i);
+        streamLength = this.chunkDataSize64(i) + this.chunkPadding(i);
       } else if (name === "fact" && readProperties && totalSamples === 0) {
         const factData = await this.chunkData(i);
         if (factData.length >= 4) {
