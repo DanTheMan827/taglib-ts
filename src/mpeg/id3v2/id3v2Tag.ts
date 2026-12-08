@@ -90,59 +90,16 @@ for (const [fid, prop] of frameIdToProperty) {
 }
 
 /**
- * Parse ID3v1-style genre references from a TCON field value.
- * Handles formats like "(17)", "17", "(17)Rock", "(17)(18)", etc.
- *
- * @param genreStr - The raw TCON frame value string.
- * @returns A human-readable genre string, with multiple genres joined by `" / "`.
+ * Resolve a normalized ID3v2 genre field to its name or literal value.
+ * @param value - One TCON value.
+ * @returns The named genre for an ID3v1 code, or the original text.
  */
-function parseGenreString(genreStr: string): string {
-  if (!genreStr) return "";
-
-  const results: string[] = [];
-  let remaining = genreStr;
-
-  // Match parenthesized numbers like (17) and bare numbers
-  const parenRegex = /^\((\d+)\)/;
-  const bareNumberRegex = /^(\d+)$/;
-
-  while (remaining.length > 0) {
-    const parenMatch = remaining.match(parenRegex);
-    if (parenMatch) {
-      const index = parseInt(parenMatch[1], 10);
-      const genreName = id3v1Genre(index);
-      if (genreName) {
-        results.push(genreName);
-      }
-      remaining = remaining.substring(parenMatch[0].length);
-      continue;
-    }
-
-    // If what remains is a bare number, try to look it up
-    const bareMatch = remaining.match(bareNumberRegex);
-    if (bareMatch) {
-      const index = parseInt(bareMatch[1], 10);
-      const genreName = id3v1Genre(index);
-      if (genreName) {
-        results.push(genreName);
-      } else {
-        results.push(remaining);
-      }
-      break;
-    }
-
-    // Find the next paren group or take the rest as-is
-    const nextParen = remaining.indexOf("(");
-    if (nextParen > 0) {
-      results.push(remaining.substring(0, nextParen));
-      remaining = remaining.substring(nextParen);
-    } else {
-      results.push(remaining);
-      break;
-    }
+function genreFieldValue(value: string): string {
+  if (/^[+-]?\d+$/.test(value.trim())) {
+    const index = Number(value);
+    if (index >= 0 && index <= 255) return id3v1Genre(index);
   }
-
-  return results.join(" / ");
+  return value;
 }
 
 const MAX_ID3V2_FRAME_COUNT = 50_000;
@@ -332,8 +289,10 @@ export class Id3v2Tag extends Tag {
 
   /** Gets the genre, resolving any ID3v1 numeric references in the TCON frame. */
   get genre(): string {
-    const raw = this._getTextFrameValue("TCON");
-    return parseGenreString(raw);
+    const frame = this.frameListByFrameId("TCON")[0];
+    if (!(frame instanceof TextIdentificationFrame)) return "";
+    const values = frame.fieldList.filter(Boolean).map(genreFieldValue);
+    return [...new Set(values)].join(" / ");
   }
 
   /**
@@ -631,11 +590,7 @@ export class Id3v2Tag extends Tag {
         const text = frame.text;
         if (text) {
           if (frameId === "TCON") {
-            // Parse genre references
-            const parsed = parseGenreString(text);
-            if (parsed) {
-              map.replace(propName, [parsed]);
-            }
+            map.replace(propName, frame.fieldList.map(genreFieldValue));
           } else {
             map.replace(propName, [text]);
           }

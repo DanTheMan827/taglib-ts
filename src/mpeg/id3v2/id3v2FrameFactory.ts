@@ -19,6 +19,7 @@ import { SynchronizedLyricsFrame } from "./frames/synchronizedLyricsFrame.js";
 import { OwnershipFrame } from "./frames/ownershipFrame.js";
 import { PodcastFrame } from "./frames/podcastFrame.js";
 import { UnknownFrame } from "./frames/unknownFrame.js";
+import { genre as id3v1Genre } from "../id3v1/id3v1Genres.js";
 
 /** Mapping from ID3v2.2 three-character frame IDs to their ID3v2.4 four-character equivalents. */
 // ID3v2.2 (3-char) → ID3v2.4 (4-char) frame ID conversion table
@@ -105,6 +106,35 @@ const frameConversion3to4 = new Map<string, string>([
   ["TYER", "TDRC"],
   ["IPLS", "TIPL"],
 ]);
+
+/**
+ * Normalize legacy TCON codes in a single pass over each field.
+ * @param frame - The parsed ID3v2 genre frame.
+ */
+function updateGenre(frame: TextIdentificationFrame): void {
+  const fields: string[] = [];
+  for (const source of frame.fieldList) {
+    const maxCodes = Math.min(50_000, Math.max(1024, Math.floor(source.length / 32)));
+    let offset = 0;
+    for (let count = 0; count < maxCodes && source[offset] === "("; ++count) {
+      const end = source.indexOf(")", offset + 1);
+      if (end < 0) break;
+      const code = source.slice(offset + 1, end);
+      offset = end + 1;
+      const number = /^[+-]?\d+$/.test(code.trim()) ? Number(code) : -1;
+      if (number >= 0 && number <= 255) {
+        const name = id3v1Genre(number);
+        if (name.length !== source.length - offset || !source.startsWith(name, offset)) {
+          fields.push(code);
+        }
+      } else if (code === "RX" || code === "CR") {
+        fields.push(code);
+      }
+    }
+    if (offset < source.length) fields.push(source.slice(offset));
+  }
+  frame.fieldList = fields;
+}
 
 /**
  * Factory that creates appropriate ID3v2 frame types from raw data.
@@ -280,7 +310,9 @@ export class Id3v2FrameFactory {
     // Text identification frames (T*** except TXXX), plus Apple text frames
     if ((frameId.startsWith("T") && frameId !== "TXXX") ||
       appleTextFrames.includes(frameId)) {
-      return TextIdentificationFrame.fromData(frameData, frameHeader, version);
+      const frame = TextIdentificationFrame.fromData(frameData, frameHeader, version);
+      if (frameId === "TCON") updateGenre(frame);
+      return frame;
     }
 
     // User text identification frame

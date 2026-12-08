@@ -1134,15 +1134,10 @@ describe("ID3v2", () => {
       expect(result.frame).not.toBeNull();
       const frame = result.frame as TextIdentificationFrame;
 
-      // The TS factory stores the raw text; genre parsing happens at the tag level
-      expect(frame.fieldList.length).toBeGreaterThanOrEqual(1);
-
+      expect(frame.fieldList).toEqual(["Death Metal"]);
       const tag = new Id3v2Tag();
       tag.addFrame(frame);
-      // The tag.genre getter parses "(22)" → "Death Metal", then the
-      // remaining text "Death Metal" is also included; the TS implementation
-      // resolves the parenthesized reference and retains the refinement.
-      expect(tag.genre).toContain("Death Metal");
+      expect(tag.genre).toBe("Death Metal");
     });
 
     it("should update genre 24 - numeric genres with null separator", () => {
@@ -1166,13 +1161,10 @@ describe("ID3v2", () => {
       expect(frame.fieldList[0]).toBe("14");
       expect(frame.fieldList[1]).toBe("Eurodisco");
 
-      // The tag.genre getter joins and parses the field values.
-      // In the TS implementation, the text getter joins with ", " so the genre
-      // string becomes "14, Eurodisco" which parseGenreString interprets as-is.
       const tag = new Id3v2Tag();
       tag.addFrame(frame);
-      const genre = tag.genre;
-      expect(genre).toContain("Eurodisco");
+      expect(tag.genre).toBe("R&B / Eurodisco");
+      expect(tag.properties().get("GENRE")).toEqual(["R&B", "Eurodisco"]);
     });
   });
 
