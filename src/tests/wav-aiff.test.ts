@@ -90,6 +90,89 @@ describe("WAV", () => {
     expect(stream.data().equals(original)).toBe(true);
   });
 
+  it("keeps odd-sized DISP chunks aligned when adding BEXT", async () => {
+    // C++: test_wav.cpp – TestWAV::testDISPChunkOddSize
+    const stream = openTestStream("empty.wav");
+    const odd = ByteVector.fromUInt(1, false);
+    odd.append(ByteVector.fromString("odd"));
+    let file = await WavFile.open(stream);
+    file.dispData = [odd];
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    file.bextData = ByteVector.fromString("bext data");
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    expect(file.dispData.map(value => value.data)).toEqual([odd.data]);
+    expect(file.bextData.toString()).toBe("bext data");
+    expect(file.chunkName(2)).toBe("DISP");
+    expect(file.chunkName(3)).toBe("bext");
+    expect(file.chunkOffset(3) - file.chunkOffset(2)).toBe(16);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("e7a758f589a5fb3e63f4a1ac134cf56571f7fac15ac705adab9369911dcd9741");
+  });
+
+  it("repairs a clobbered RF64 sentinel without changing the audio size", async () => {
+    // C++: test_wav.cpp – TestWAV::testRF64SaveRepairsClobberedSize
+    const bytes = readTestDataBV("rf64.wav");
+    bytes.data.set(ByteVector.fromUInt(5230, false).data, 4);
+    const stream = new ByteVectorStream(bytes);
+    const file = await WavFile.open(stream);
+    expect(file.isValid).toBe(true);
+    file.infoTag.title = "Title";
+    expect(await file.save()).toBe(true);
+    const written = stream.data();
+    expect(written.toUInt(4, false)).toBe(0xffffffff);
+    expect(written.toULongLong(20, false)).toBe(BigInt(written.length - 8));
+    expect(written.toULongLong(28, false)).toBe(9600n);
+    expect(createHash("sha256").update(written.data).digest("hex"))
+      .toBe("5678bac8065008b1d4246b05cdee3381f879aa6e11db9687f042ad1039f8bbf7");
+  });
+
+  it("reads RF64 duration from ds64 rather than trailing chunks", async () => {
+    // C++: test_wav.cpp – TestWAV::testRF64Properties
+    const stream = openTestStream("rf64.wav");
+    const source = await WavFile.open(stream);
+    await source.setChunkData("junk", ByteVector.fromSize(1000));
+    const properties = (await WavFile.open(stream)).audioProperties();
+    expect(properties?.lengthInMilliseconds).toBe(50);
+    expect(properties?.sampleRate).toBe(48000);
+    expect(properties?.channels).toBe(2);
+  });
+
+  it.each([
+    ["truncated", [0xe4], "A \u0080 B"],
+    ["only the code page", [0xe4, 0x04], "A € B"],
+    ["country and language fields", [0xe4, 0x04, 1, 0, 9, 0, 1, 0], "A € B"],
+    ["unsupported", [0xff, 0xff], "A \u0080 B"],
+  ] as const)("reads a CSET with %s and rewrites it as UTF-8", async (_name, cset, expected) => {
+    // C++: TestWAV::testInfoTruncatedCsetIsFormatError, testInfoCodePageOnlyCset,
+    // testInfoCsetWithLanguageFields, testInfoUnsupportedCsetKeepsFields
+    const stream = openTestStream("empty.wav");
+    const source = await WavFile.open(stream);
+    const info = ByteVector.fromString("INFOIART");
+    info.append(ByteVector.fromUInt(6, false));
+    info.append(new ByteVector(Uint8Array.of(0x41, 0x20, 0x80, 0x20, 0x42, 0)));
+    await source.setChunkData("LIST", info);
+    await source.setChunkData("CSET", new ByteVector(Uint8Array.from(cset)));
+    let file = await WavFile.open(stream);
+    expect(file.infoTag.artist).toBe(expected);
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    expect(file.infoTag.artist).toBe(expected);
+    const csetIndex = Array.from({ length: file.chunkCount }, (_, index) => index)
+      .filter(index => file.chunkName(index) === "CSET");
+    expect(csetIndex).toHaveLength(1);
+    expect((await file.chunkData(csetIndex[0])).data)
+      .toEqual(Uint8Array.of(0xe9, 0xfd, 0, 0, 0, 0, 0, 0));
+    file.infoTag.artist = "";
+    expect(await file.save()).toBe(true);
+    // C++: testInfoSaveWithoutFieldsWritesNoCset, testInfoStripRemovesCset
+    const stripped = await WavFile.open(stream);
+    expect(stripped.hasInfoTag).toBe(false);
+    expect(Array.from({ length: stripped.chunkCount }, (_, index) => stripped.chunkName(index)))
+      .not.toContain("CSET");
+  });
+
   it("should test PCM properties", async () => {
     // TypeScript-only test
     const stream = openTestStream("empty.wav");

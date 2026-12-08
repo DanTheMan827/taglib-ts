@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ByteVector } from "../byteVector.js";
 import { ID3v1Tag } from "../mpeg/id3v1/id3v1Tag.js";
@@ -9,7 +10,10 @@ describe("ID3v1", () => {
     // C++: test_id3v1.cpp – TestID3v1::testRenderLatin1Substitutes
     const tag = new ID3v1Tag();
     tag.artist = "A Ж B";
-    expect(tag.render().mid(33, 5).equals(ByteVector.fromString("A ? B"))).toBe(true);
+    const rendered = tag.render();
+    expect(rendered.mid(33, 5).equals(ByteVector.fromString("A ? B"))).toBe(true);
+    expect(createHash("sha256").update(rendered.data).digest("hex"))
+      .toBe("d1266e4c99b1b7af66b1bedbe6f4627171e7ff17cf5d8a38a15febaeb7e15718");
   });
 
   it("lets an explicit code page override the default and round-trip legacy bytes", async () => {
