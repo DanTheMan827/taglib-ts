@@ -298,24 +298,21 @@ export function encodeId(id: number): ByteVector {
  * The minimum size is used unless minBytes is specified.
  */
 export function encodeVint(value: number, minBytes: number = 0): ByteVector {
-  // Determine the number of bytes needed
-  let numBytes: number;
-  if (value < 0x7E && minBytes <= 1) numBytes = 1;         // 2^7 - 2
-  else if (value < 0x3FFE && minBytes <= 2) numBytes = 2;  // 2^14 - 2
-  else if (value < 0x1FFFFE && minBytes <= 3) numBytes = 3;// 2^21 - 2
-  else if (value < 0x0FFFFFFE && minBytes <= 4) numBytes = 4; // 2^28 - 2
-  else numBytes = Math.max(minBytes, 5);
-
-  // Clamp to reasonable range
-  if (numBytes > 8) numBytes = 8;
+  if (!Number.isSafeInteger(value) || value < 0 ||
+    !Number.isInteger(minBytes) || minBytes < 0 || minBytes > 8) {
+    throw new RangeError("Invalid EBML element size or width");
+  }
+  let numBytes = Math.max(1, minBytes);
+  // The all-ones value is reserved for unknown size.
+  while (numBytes < 8 && value >= 2 ** (7 * numBytes) - 1) numBytes++;
 
   // The marker bit is placed in the most-significant bit position for numBytes
   const markerBit = 1 << (8 - numBytes); // e.g., 0x80 for 1, 0x40 for 2, etc.
   const bytes = new Uint8Array(numBytes);
   let v = value;
   for (let i = numBytes - 1; i >= 0; i--) {
-    bytes[i] = v & 0xFF;
-    v >>>= 8;
+    bytes[i] = v % 256;
+    v = Math.floor(v / 256);
   }
   // Set marker bit in first byte
   bytes[0] |= markerBit;

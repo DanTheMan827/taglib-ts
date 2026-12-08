@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { FileRef } from "../fileRef.js";
 import {
   EbmlId,
+  encodeVint,
+  readVint,
   combineByteVectors,
   readElement,
   renderEbmlElement,
@@ -32,6 +34,18 @@ async function openMatroskaFile(
 }
 
 describe("Matroska", () => {
+  it("encodes EBML sizes on either side of reserved limits", async () => {
+    // C++: test_matroska.cpp – TestMatroska::testElementSizeLength
+    for (let width = 1; width <= 7; width++) {
+      const reserved = 2 ** (7 * width) - 1;
+      for (const size of [reserved - 1, reserved, reserved + 1]) {
+        const encoded = encodeVint(size);
+        expect(encoded.length).toBe(size < reserved ? width : width + 1);
+        expect(await readVint(new ByteVectorStream(encoded))).toEqual([encoded.length, size]);
+      }
+    }
+  });
+
   it("uses audio defaults when the fields are absent", async () => {
     // C++: test_matroska.cpp – TestMatroska::testPropertiesAudioDefaults
     const data = new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "no-tags.mka")));
