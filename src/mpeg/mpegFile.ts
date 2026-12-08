@@ -16,6 +16,9 @@ import { MpegProperties } from "./mpegProperties.js";
 // Enums
 // =============================================================================
 
+/** Scan frame and tag signatures in 64 KiB blocks, carrying bytes across boundaries. */
+const FRAME_SCAN_BLOCK_SIZE = 64 * 1024;
+
 /**
  * Bit-flag enum identifying which tag types are present in or should be
  * operated on within an MPEG file.
@@ -264,7 +267,7 @@ export class MpegFile extends File {
    */
   async firstFrameOffset(): Promise<offset_t> {
     let position: offset_t = 0;
-    if (this._id3v2Tag) {
+    if (this._id3v2Tag && this._id3v2Location >= 0) {
       position = this._id3v2Location + this._id3v2OriginalSize;
     }
     return await this.nextFrameOffset(position);
@@ -295,7 +298,7 @@ export class MpegFile extends File {
    * @returns The file offset of the next valid frame, or `-1` if not found.
    */
   async nextFrameOffset(position: offset_t): Promise<offset_t> {
-    const bufSize = File.bufferSize();
+    const bufSize = FRAME_SCAN_BLOCK_SIZE;
     let prevByte = -1;
     const flen = await this.fileLength();
 
@@ -305,7 +308,7 @@ export class MpegFile extends File {
       if (buffer.isEmpty) return -1;
 
       for (let i = 0; i < buffer.length; i++) {
-        const curByte = buffer.get(i);
+        const curByte = buffer.data[i];
 
         if (prevByte === 0xff && curByte !== 0xff && (curByte & 0xe0) === 0xe0) {
           const frameOffset = position + i - 1;
@@ -329,7 +332,7 @@ export class MpegFile extends File {
    * @returns The file offset of the previous valid frame, or `-1` if not found.
    */
   async previousFrameOffset(position: offset_t): Promise<offset_t> {
-    const bufSize = File.bufferSize();
+    const bufSize = FRAME_SCAN_BLOCK_SIZE;
     let nextByte = -1;
 
     while (position > 0) {
@@ -341,7 +344,7 @@ export class MpegFile extends File {
       if (buffer.isEmpty) return -1;
 
       for (let i = buffer.length - 1; i >= 0; i--) {
-        const curByte = buffer.get(i);
+        const curByte = buffer.data[i];
 
         if (curByte === 0xff && nextByte !== -1 &&
           nextByte !== 0xff && (nextByte & 0xe0) === 0xe0) {
@@ -407,7 +410,7 @@ export class MpegFile extends File {
    */
   private async read(readProperties: boolean, readStyle: ReadStyle): Promise<void> {
     // 1. Find & parse ID3v2
-    await this.findID3v2();
+    await this.findID3v2(readStyle);
 
     // 2. Find & parse ID3v1
     await this.findID3v1();
@@ -434,19 +437,50 @@ export class MpegFile extends File {
    * Scans the beginning of the file for an ID3v2 tag and populates
    * `_id3v2Tag`, `_id3v2Location`, and `_id3v2OriginalSize`.
    */
-  private async findID3v2(): Promise<void> {
+  private async findID3v2(readStyle: ReadStyle): Promise<void> {
     await this.seek(0);
     const headerData = await this.readBlock(Id3v2Header.size);
-    if (headerData.length < Id3v2Header.size) return;
+    if (headerData.startsWith(Id3v2Header.fileIdentifier)) {
+      await this.readId3v2At(0, headerData);
+      return;
+    }
+    if (readStyle === ReadStyle.Fast ||
+      (await MpegHeader.fromStream(this._stream, 0, true)).isValid) return;
 
-    if (!headerData.startsWith(Id3v2Header.fileIdentifier)) return;
+    let position = 0;
+    let beforePrevious = 0;
+    let previous = 0;
+    const length = await this.fileLength();
+    while (position < length) {
+      await this.seek(position);
+      const block = await this.readBlock(FRAME_SCAN_BLOCK_SIZE);
+      if (block.isEmpty) return;
+      for (let i = 0; i < block.length; i++) {
+        const current = block.data[i];
+        if (previous === 0xff && current !== 0xff && (current & 0xe0) === 0xe0 &&
+          (await MpegHeader.fromStream(this._stream, position + i - 1, true)).isValid) {
+          return;
+        }
+        if (beforePrevious === 0x49 && previous === 0x44 && current === 0x33) {
+          const at = position + i - 2;
+          await this.seek(at);
+          await this.readId3v2At(at, await this.readBlock(Id3v2Header.size));
+          return;
+        }
+        beforePrevious = previous;
+        previous = current;
+      }
+      position += block.length;
+    }
+  }
 
+  /** Read and record an ID3v2 tag found at a particular file offset. */
+  private async readId3v2At(at: number, headerData: ByteVector): Promise<void> {
     const header = Id3v2Header.parse(headerData);
     if (!header) return;
-
-    this._id3v2Location = 0;
+    this._id3v2Location = at;
     this._id3v2OriginalSize = header.completeTagSize;
-    this._id3v2Tag = await Id3v2Tag.readFrom(this._stream, 0);
+    this._id3v2Tag = await Id3v2Tag.readFrom(this._stream, at);
   }
 
   /**

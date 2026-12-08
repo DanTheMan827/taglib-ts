@@ -15,6 +15,28 @@ async function openMpegFile(
 }
 
 describe("MPEG", () => {
+  it("finds the same frames with large leading or trailing padding", async () => {
+    // C++: test_mpeg.cpp – TestMPEG::testFrameSearchThroughJunk
+    const frames = new Uint8Array(417 * 100);
+    for (let frame = 0; frame < 100; frame++) frames.set([0xff, 0xfb, 0x90, 0], frame * 417);
+    const clean = await MpegFile.open(new ByteVectorStream(frames));
+    expect(clean.isValid).toBe(true);
+    expect(await clean.firstFrameOffset()).toBe(0);
+    const padding = 1024 * 1024;
+    const trailing = new Uint8Array(frames.length + padding);
+    trailing.set(frames);
+    const tail = await MpegFile.open(new ByteVectorStream(trailing));
+    expect(await tail.firstFrameOffset()).toBe(await clean.firstFrameOffset());
+    expect(await tail.lastFrameOffset()).toBe(await clean.lastFrameOffset());
+    expect(tail.audioProperties()?.lengthInMilliseconds).toBe(clean.audioProperties()?.lengthInMilliseconds);
+    const leading = new Uint8Array(frames.length + padding);
+    leading.set(frames, padding);
+    const lead = await MpegFile.open(new ByteVectorStream(leading));
+    expect(await lead.firstFrameOffset()).toBe(padding);
+    expect(await lead.lastFrameOffset()).toBe((await clean.lastFrameOffset()) + padding);
+    expect(lead.audioProperties()?.lengthInMilliseconds).toBe(clean.audioProperties()?.lengthInMilliseconds);
+  });
+
   describe("basic properties", () => {
     it("should read Xing header CBR audio properties", async () => {
       // TypeScript-only test
