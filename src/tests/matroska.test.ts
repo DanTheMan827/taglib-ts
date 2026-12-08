@@ -22,7 +22,7 @@ import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { PropertyMap } from "../toolkit/propertyMap.js";
 import { ReadStyle } from "../toolkit/types.js";
 import { Variant } from "../toolkit/variant.js";
-import { openTestStream } from "./testHelper.js";
+import { openTestStream, readTestDataBV } from "./testHelper.js";
 
 const TEST_DATA_DIR = resolve(import.meta.dirname ?? __dirname, "data");
 
@@ -1292,5 +1292,32 @@ describe("Matroska", () => {
       expect(props).toBeTruthy();
       expect(props!.title).toBe("handbrake");
     });
+  });
+});
+
+describe("Matroska element size widths", () => {
+  it("never emits a reserved unknown-size value for a known size", () => {
+    // C++: TestMatroska::testElementSizeLength in test_matroska.cpp (upstream ab3526af).
+    expect(encodeVint(0).length).toBe(1);
+    for (let width = 1; width <= 8; width++) {
+      const unknown = (1n << BigInt(7 * width)) - 1n;
+      expect(encodeVint(unknown - 1n).length).toBe(width);
+      if (width < 8) expect(encodeVint(unknown).length).toBe(width + 1);
+      else expect(() => encodeVint(unknown)).toThrow(RangeError);
+    }
+  });
+
+  it.each([126, 127, 128, 16382, 16383, 16384])("round-trips a %i-byte title", async (length) => {
+    // C++: TestMatroska::testSaveElementSizeAtLengthLimit in test_matroska.cpp (upstream ab3526af).
+    const stream = new ByteVectorStream(readTestDataBV("no-tags.mka"));
+    const file = await MatroskaFile.open(stream);
+    expect(file.isValid).toBe(true);
+    file.tag()!.title = "a".repeat(length);
+    expect(await file.save()).toBe(true);
+    await stream.seek(0);
+    const reopened = await MatroskaFile.open(stream, true, ReadStyle.Accurate);
+    expect(reopened.isValid).toBe(true);
+    expect(reopened.tag()!.title).toBe("a".repeat(length));
+    expect(reopened.audioProperties()!.lengthInMilliseconds).toBe(444);
   });
 });

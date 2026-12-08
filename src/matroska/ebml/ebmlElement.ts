@@ -346,31 +346,28 @@ export function encodeId(id: number): ByteVector {
 }
 
 /**
- * Encode a VINT (variable-length integer) for EBML element sizes.
- * The minimum size is used unless minBytes is specified.
+ * Encode a known EBML element size. The all-ones value at each width is reserved.
+ * @param value - Nonnegative size; use bigint for values beyond safe integer range.
+ * @param minBytes - Minimum field width to preserve when updating an existing size.
+ * @returns The EBML size field, including its width marker.
  */
-export function encodeVint(value: number, minBytes: number = 0): ByteVector {
-  // Determine the number of bytes needed
-  let numBytes: number;
-  if (value < 0x7E && minBytes <= 1) numBytes = 1;         // 2^7 - 2
-  else if (value < 0x3FFE && minBytes <= 2) numBytes = 2;  // 2^14 - 2
-  else if (value < 0x1FFFFE && minBytes <= 3) numBytes = 3;// 2^21 - 2
-  else if (value < 0x0FFFFFFE && minBytes <= 4) numBytes = 4; // 2^28 - 2
-  else numBytes = Math.max(minBytes, 5);
-
-  // Clamp to reasonable range
-  if (numBytes > 8) numBytes = 8;
-
-  // The marker bit is placed in the most-significant bit position for numBytes
-  const markerBit = 1 << (8 - numBytes); // e.g., 0x80 for 1, 0x40 for 2, etc.
-  const bytes = new Uint8Array(numBytes);
-  let v = value;
-  for (let i = numBytes - 1; i >= 0; i--) {
-    bytes[i] = v & 0xFF;
-    v >>>= 8;
+export function encodeVint(value: number | bigint, minBytes: number = 0): ByteVector {
+  if ((typeof value === "number" && !Number.isSafeInteger(value)) ||
+    value < 0 || !Number.isInteger(minBytes) || minBytes < 0 || minBytes > 8) {
+    throw new RangeError("Invalid EBML size or minimum field width");
   }
-  // Set marker bit in first byte
-  bytes[0] |= markerBit;
+
+  let size = BigInt(value);
+  let width = Math.max(1, minBytes);
+  while (width <= 8 && size >= (1n << BigInt(7 * width)) - 1n) ++width;
+  if (width > 8) throw new RangeError("EBML size exceeds the eight-byte range");
+
+  const bytes = new Uint8Array(width);
+  for (let i = width - 1; i >= 0; i--) {
+    bytes[i] = Number(size & 0xffn);
+    size >>= 8n;
+  }
+  bytes[0] |= 1 << (8 - width);
   return new ByteVector(bytes);
 }
 
@@ -428,17 +425,12 @@ export function renderUintElement(id: number, value: number | bigint): ByteVecto
  * Minimum size is 2 bytes (1 byte id + 1 byte vint(0)).
  */
 export function renderVoidElement(totalSize: number): ByteVector {
-  // Void id = 0xEC (1 byte), then vint(dataSize)
-  // We need: 1 (id) + vint_size(dataSize) + dataSize = totalSize
+  // Choose a width that fits the payload while preserving the requested total size.
   if (totalSize < 2) return new ByteVector(new Uint8Array(totalSize));
-  let dataSize = totalSize - 2; // 1 byte id + 1 byte vint
-  if (dataSize >= 0x7E) {
-    dataSize = totalSize - 3; // 1 byte id + 2 byte vint
-  }
-  if (dataSize >= 0x3FFE) {
-    dataSize = totalSize - 4;
-  }
-  const vint = encodeVint(dataSize);
+  let width = 1;
+  while (totalSize - 1 - width >= (1n << BigInt(7 * width)) - 1n) ++width;
+  const dataSize = totalSize - 1 - width;
+  const vint = encodeVint(dataSize, width);
   const header = combineByteVectors([encodeId(EbmlId.VoidElement), vint]);
   const padding = new ByteVector(new Uint8Array(dataSize));
   return combineByteVectors([header, padding]);
