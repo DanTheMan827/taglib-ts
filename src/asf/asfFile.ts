@@ -517,6 +517,7 @@ export class AsfFile extends File {
   /** Parse the ASF Header Object and populate tag / properties. */
   private async read(): Promise<void> {
     if (!this.isValid) return;
+    await this.seek(0);
 
     if (!(await this.readBlock(16)).equals(headerGuid)) {
       this._valid = false;

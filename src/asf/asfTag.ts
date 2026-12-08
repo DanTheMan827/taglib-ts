@@ -1,6 +1,7 @@
 /** @packageDocumentation ASF tag implementation with PropertyMap and complex property (picture) support. */
 
 import { Tag } from "../tag.js";
+import { ByteVector } from "../byteVector.js";
 import { PropertyMap } from "../toolkit/propertyMap.js";
 import { Variant } from "../toolkit/variant.js";
 import type { VariantMap } from "../toolkit/variant.js";
@@ -15,7 +16,7 @@ import { AsfPicture, pictureTypeToString, pictureTypeFromString } from "./asfPic
  * Bidirectional mapping between ASF `WM/*` / `MusicBrainz/*` attribute names
  * and the standard property key strings used by {@link PropertyMap}.
  */
-const keyTranslation: [string, string][] = [
+const keyTranslation: [string, string, AsfAttributeType?][] = [
   ["WM/AlbumTitle", "ALBUM"],
   ["WM/AlbumArtist", "ALBUMARTIST"],
   ["WM/AuthorURL", "ARTISTWEBPAGE"],
@@ -47,7 +48,7 @@ const keyTranslation: [string, string][] = [
   ["WM/Barcode", "BARCODE"],
   ["WM/EncodedBy", "ENCODEDBY"],
   ["WM/EncodingSettings", "ENCODING"],
-  ["WM/EncodingTime", "ENCODINGTIME"],
+  ["WM/EncodingTime", "ENCODINGTIME", AsfAttributeType.QWordType],
   ["WM/AudioFileURL", "FILEWEBPAGE"],
   ["WM/AlbumSortOrder", "ALBUMSORT"],
   ["WM/AlbumArtistSortOrder", "ALBUMARTISTSORT"],
@@ -70,35 +71,85 @@ const keyTranslation: [string, string][] = [
   ["MusicIP/PUID", "MUSICIP_PUID"],
   ["Acoustid/Id", "ACOUSTID_ID"],
   ["Acoustid/Fingerprint", "ACOUSTID_FINGERPRINT"],
+  ["replaygain_track_gain", "REPLAYGAIN_TRACK_GAIN"],
+  ["replaygain_track_peak", "REPLAYGAIN_TRACK_PEAK"],
+  ["replaygain_album_gain", "REPLAYGAIN_ALBUM_GAIN"],
+  ["replaygain_album_peak", "REPLAYGAIN_ALBUM_PEAK"],
+  ["WM/MediaClassPrimaryID", "MEDIACLASSPRIMARYID", AsfAttributeType.GuidType],
+  ["WM/MediaClassSecondaryID", "MEDIACLASSSECONDARYID", AsfAttributeType.GuidType],
+  ["WM/WMCollectionGroupID", "COLLECTIONGROUPID", AsfAttributeType.GuidType],
+  ["WM/WMCollectionID", "COLLECTIONID", AsfAttributeType.GuidType],
+  ["WM/WMContentID", "CONTENTID", AsfAttributeType.GuidType],
+  ["WM/ContentDistributor", "CONTENTDISTRIBUTOR"],
+  ["WM/ParentalRating", "PARENTALRATING"],
+  ["WM/Period", "PERIOD"],
+  ["WM/PromotionURL", "PROMOTIONURL"],
+  ["WM/ToolName", "TOOLNAME"],
+  ["WM/ToolVersion", "TOOLVERSION"],
+  ["WM/Provider", "PROVIDER"],
+  ["WM/UniqueFileIdentifier", "UNIQUEFILEIDENTIFIER"],
+  ["WMFSDKVersion", "WMFSDKVERSION"],
+  ["WMFSDKNeeded", "WMFSDKNEEDED"],
+  ["DeviceConformanceTemplate", "DEVICECONFORMANCETEMPLATE"],
+  ["MediaFoundationVersion", "MEDIAFOUNDATIONVERSION"],
+  ["IsVBR", "ISVBR", AsfAttributeType.BoolType],
+  ["PeakValue", "PEAKVALUE", AsfAttributeType.DWordType],
+  ["AverageLevel", "AVERAGELEVEL", AsfAttributeType.DWordType],
 ];
 
-/**
- * Look up the standard property key for a given ASF attribute name.
- *
- * @param key - An ASF attribute name (e.g. `"WM/AlbumTitle"`).
- * @returns The corresponding property key, or `null` when not mapped.
- */
-function translateKey(key: string): string | null {
-  for (const [k, t] of keyTranslation) {
-    if (key === k) return t;
-  }
-  return null;
+const propertyForAttribute = new Map(keyTranslation.map(([name, key]) => [name.toUpperCase(), key]));
+const attributeForProperty = new Map(keyTranslation.map(([name, key, type = AsfAttributeType.UnicodeType]) =>
+  [key, { name, type }] as const,
+));
+
+/** Match the decimal-prefix and unsigned-width behavior of native ASF properties. */
+function parseUnsignedAttribute(value: string): bigint {
+  const digits = /^\s*([+-]?\d+)/.exec(value)?.[1];
+  if (!digits) return 0n;
+  const parsed = BigInt(digits);
+  const limit = (1n << 64n) - 1n;
+  if (parsed > limit || parsed < -limit) return limit;
+  return BigInt.asUintN(64, parsed);
 }
 
-/** Lazily initialised reverse lookup (property key → ASF attribute name). */
-let reverseKeyMap: Map<string, string> | null = null;
-/**
- * Return (and cache) the reverse mapping from standard property key to ASF
- * attribute name.
- */
-function getReverseKeyMap(): Map<string, string> {
-  if (!reverseKeyMap) {
-    reverseKeyMap = new Map();
-    for (const [k, t] of keyTranslation) {
-      reverseKeyMap.set(t, k);
+function attributeToString(attr: AsfAttribute): string {
+  switch (attr.type) {
+    case AsfAttributeType.WordType:
+    case AsfAttributeType.DWordType:
+    case AsfAttributeType.QWordType:
+    case AsfAttributeType.BoolType:
+      return attr.toULongLong().toString();
+    case AsfAttributeType.GuidType: {
+      const bytes = attr.toByteVector();
+      if (bytes.length !== 16) return "";
+      const hex = Array.from(bytes.data, byte => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
+      return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
     }
+    default:
+      return attr.toString();
   }
-  return reverseKeyMap;
+}
+
+function attributeFromString(value: string, type: AsfAttributeType): AsfAttribute {
+  switch (type) {
+    case AsfAttributeType.WordType:
+      return AsfAttribute.fromUShort(Number(BigInt.asUintN(16, parseUnsignedAttribute(value))));
+    case AsfAttributeType.DWordType:
+      return AsfAttribute.fromUInt(Number(BigInt.asUintN(32, parseUnsignedAttribute(value))));
+    case AsfAttributeType.QWordType:
+      return AsfAttribute.fromULongLong(parseUnsignedAttribute(value));
+    case AsfAttributeType.BoolType:
+      return AsfAttribute.fromBool(value !== "" && value !== "0" && value.toUpperCase() !== "TRUE");
+    case AsfAttributeType.GuidType: {
+      const hex = value.replace(/[^0-9a-f]/gi, "");
+      const bytes = hex.length === 32
+        ? Uint8Array.from(hex.match(/../g)!, byte => Number.parseInt(byte, 16))
+        : new Uint8Array(0);
+      return AsfAttribute.fromGuid(new ByteVector(bytes));
+    }
+    default:
+      return AsfAttribute.fromString(value);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -295,22 +346,19 @@ export class AsfTag extends Tag {
     if (this._copyright !== "") props.replace("COPYRIGHT", [this._copyright]);
     if (this._comment !== "") props.replace("COMMENT", [this._comment]);
 
-    for (const [k, attributes] of this._attributeListMap) {
-      const key = translateKey(k);
-      if (key) {
-        for (const attr of attributes) {
-          if (key === "TRACKNUMBER") {
-            if (attr.type === AsfAttributeType.DWordType) {
-              props.insert(key, [String(attr.toUInt())]);
-            } else {
-              props.insert(key, [attr.toString()]);
-            }
-          } else {
-            props.insert(key, [attr.toString()]);
-          }
-        }
-      } else {
-        props.addUnsupportedData(k);
+    const sorted = [...this._attributeListMap].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    for (const [name, attributes] of sorted) {
+      const key = propertyForAttribute.get(name.toUpperCase());
+      if (!key) {
+        props.addUnsupportedData(name);
+        continue;
+      }
+      const seen = new Set(props.get(key));
+      for (const attr of attributes) {
+        const value = attributeToString(attr);
+        if (seen.has(value)) continue;
+        seen.add(value);
+        props.insert(key, [value]);
       }
     }
     return props;
@@ -322,8 +370,14 @@ export class AsfTag extends Tag {
     }
   }
 
+  private erasePropertyAttribute(name: string): void {
+    const upper = name.toUpperCase();
+    for (const key of this._attributeListMap.keys()) {
+      if (key.toUpperCase() === upper) this._attributeListMap.delete(key);
+    }
+  }
+
   override setProperties(props: PropertyMap): PropertyMap {
-    const reverse = getReverseKeyMap();
     const origProps = this.properties();
 
     // Remove properties that are no longer present
@@ -334,19 +388,19 @@ export class AsfTag extends Tag {
         else if (prop === "COMMENT") this._comment = "";
         else if (prop === "COPYRIGHT") this._copyright = "";
         else {
-          const asfKey = reverse.get(prop);
-          if (asfKey) this._attributeListMap.delete(asfKey);
+          const entry = attributeForProperty.get(prop);
+          if (entry) this.erasePropertyAttribute(entry.name);
         }
       }
     }
 
     const ignoredProps = new PropertyMap();
     for (const [prop, attributes] of props.entries()) {
-      if (reverse.has(prop)) {
-        const name = reverse.get(prop)!;
-        this.removeItem(name);
-        for (const attr of attributes) {
-          this.addAttribute(name, AsfAttribute.fromString(attr));
+      const entry = attributeForProperty.get(prop);
+      if (entry) {
+        this.erasePropertyAttribute(entry.name);
+        for (const value of attributes) {
+          this.addAttribute(entry.name, attributeFromString(value, entry.type));
         }
       } else if (prop === "TITLE") {
         this._title = attributes.join(" / ");

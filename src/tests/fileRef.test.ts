@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { FileRef } from "../fileRef.js";
+import { AsfFile } from "../asf/asfFile.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { readTestData } from "./testHelper.js";
 
@@ -269,4 +270,11 @@ describe("FileRef", () => {
     expect(exts).toContain("xm");
     expect(exts).toContain("shn");
   });
+});
+
+it("detects real WMA as ASF without a known file extension", async () => {
+  // C++: test_fileref_detect.cpp – TestFileRefDetectByContent::testRealExampleWma
+  const ref = await FileRef.fromByteArray(readTestData("real_example.wma"), "sample.unknown");
+  expect(ref.file()).toBeInstanceOf(AsfFile);
+  expect(ref.tag()?.title).toBe("Wake Up, Get Up, Get Out There");
 });

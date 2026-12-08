@@ -81,6 +81,13 @@ export class AsfAttribute {
     return a;
   }
 
+  /** Create a GUID attribute from its bytes in ASF storage order. */
+  static fromGuid(value: ByteVector): AsfAttribute {
+    const attr = AsfAttribute.fromByteVector(value);
+    attr._type = AsfAttributeType.GuidType;
+    return attr;
+  }
+
   /**
    * Create a BytesType attribute whose payload is the rendered form of `value`.
    * @param value - The picture to embed.
