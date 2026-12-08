@@ -9,7 +9,7 @@ import type { IOStream } from "../../toolkit/ioStream.js";
 import { Id3v2Header } from "./id3v2Header.js";
 import { Id3v2ExtendedHeader } from "./id3v2ExtendedHeader.js";
 import { Id3v2Footer } from "./id3v2Footer.js";
-import type { Id3v2Frame } from "./id3v2Frame.js";
+import { Id3v2FrameHeader, type Id3v2Frame } from "./id3v2Frame.js";
 import { Id3v2FrameFactory } from "./id3v2FrameFactory.js";
 import { SynchData } from "./id3v2SynchData.js";
 import { TextIdentificationFrame, UserTextIdentificationFrame } from "./frames/textIdentificationFrame.js";
@@ -193,6 +193,16 @@ export class Id3v2Tag extends Tag {
 
       const result = frameFactory.createFrame(frameData, header, pos);
       if (!result.frame || result.size === 0) {
+        const unreadable = new Id3v2FrameHeader(frameData.mid(pos, headerSize), version);
+        const next = pos + headerSize + unreadable.frameSize;
+        if (next === frameData.length) break;
+        const idLength = version < 3 ? 3 : 4;
+        if (next > pos && next < frameData.length &&
+          (frameData.get(next) === 0 || (next + idLength <= frameData.length &&
+            /^[A-Z0-9]+$/.test(frameData.mid(next, idLength).toString(StringType.Latin1))))) {
+          pos = next;
+          continue;
+        }
         break;
       }
 

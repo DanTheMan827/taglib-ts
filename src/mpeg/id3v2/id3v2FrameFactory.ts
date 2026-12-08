@@ -264,6 +264,9 @@ export class Id3v2FrameFactory {
         : Id3v2FrameFactory.convertFrameIdV3(frameHeader.frameId);
     }
 
+    const id = frameHeader.frameId.toString(StringType.Latin1);
+    if (!/^[A-Z0-9]{3,4}$/.test(id)) return { frame: null, size: 0 };
+
     const totalFrameSize = headerSize + frameHeader.frameSize;
 
     // Not enough data for the frame body

@@ -1,7 +1,7 @@
 import { UnsynchronizedLyricsFrame } from "../mpeg/id3v2/frames/unsynchronizedLyricsFrame.js";
 import { PropertyMap } from "../toolkit/propertyMap.js";
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ByteVector, StringType } from "../byteVector.js";
 import {
   AttachedPictureFrame,
@@ -1598,4 +1598,29 @@ it("edits representable ID3v2 property frames in place, preserving metadata and 
   expect(tag.frameListByFrameId("TXXX")).toHaveLength(1);
   expect(tag.properties().get("MYTAG")).toBeUndefined();
   expect(tag.properties().get("COMMENT")).toEqual(["a", "b"]);
+});
+
+it("continues at the next legitimate frame when the factory cannot read one frame", async () => {
+  // C++: ID3v2::Tag::parse in id3v2tag.cpp (upstream 40503ebd).
+  // Use a normal rendered tag and simulate the internal parser failure.
+  const source = new Id3v2Tag();
+  source.title = "Title";
+  source.album = "Album";
+  source.artist = "Artist";
+  const stream = new ByteVectorStream(source.render(4));
+  const factory = Id3v2FrameFactory.instance;
+  const original = factory.createFrame.bind(factory);
+  const spy = vi.spyOn(factory, "createFrame").mockImplementation((data, header, offset) =>
+    data.mid(offset ?? 0, 4).toString() === "TALB"
+      ? {frame: null, size: 0}
+      : original(data, header, offset),
+  );
+  try {
+    const got = await Id3v2Tag.readFrom(stream, 0);
+    expect(got.title).toBe("Title");
+    expect(got.album).toBe("");
+    expect(got.artist).toBe("Artist");
+  } finally {
+    spy.mockRestore();
+  }
 });
