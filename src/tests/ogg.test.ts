@@ -15,6 +15,24 @@ function longText(length: number): string {
 }
 
 describe("OGG Vorbis", () => {
+  it("preserves foreign pages when editing multiplexed Vorbis comments", async () => {
+    // C++: test_ogg.cpp – TestOGG::testMultiplexed
+    const original = new Uint8Array(readTestData("multiplex.ogg"));
+    const stream = new ByteVectorStream(original);
+    let file = await OggVorbisFile.open(stream);
+    expect(file.isValid).toBe(true);
+    expect(file.tag().title).toBe("Paper Lights");
+    expect(file.audioProperties()?.sampleRate).toBe(48000);
+    expect(file.audioProperties()?.channels).toBe(2);
+    file.tag().title = "Changed Title";
+    expect(await file.save()).toBe(true);
+    file = await OggVorbisFile.open(stream);
+    expect(file.tag().title).toBe("Changed Title");
+    file.tag().title = "Paper Lights";
+    expect(await file.save()).toBe(true);
+    expect(Buffer.from(stream.data().data).equals(Buffer.from(original))).toBe(true);
+  });
+
   it("should read audio properties", async () => {
     // TypeScript-only test
     const stream = openTestStream("empty.ogg");
