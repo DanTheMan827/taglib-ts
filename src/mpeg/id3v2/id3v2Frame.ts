@@ -3,9 +3,13 @@ import { Unzlib } from "fflate";
 import { ByteVector, StringType } from "../../byteVector.js";
 import { SynchData } from "./id3v2SynchData.js";
 
+const MAX_COMPRESSED_FRAME_OUTPUT_BYTES = 64 * 1024 * 1024;
+const MAX_COMPRESSED_FRAME_RATIO = 64;
+
 /** Inflate a compressed frame without retaining bytes beyond its declared length. */
 function inflateBounded(data: ByteVector, maxLength: number): ByteVector {
-  if (data.length < 6 || maxLength <= 0 || maxLength > 64 * 1024 * 1024) return new ByteVector();
+  if (data.length < 6 || maxLength <= 0 || maxLength > MAX_COMPRESSED_FRAME_OUTPUT_BYTES
+      || maxLength > data.length * MAX_COMPRESSED_FRAME_RATIO) return new ByteVector();
   const chunks: Uint8Array[] = [];
   const limitReached = Symbol("frame length limit");
   let size = 0;
