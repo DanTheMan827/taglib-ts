@@ -93,6 +93,16 @@ function generateAttachmentUid(): number {
   return hi * 0x100000000 + lo || 1;
 }
 
+/** Attachment loading configuration for Matroska inputs. */
+export interface MatroskaOpenOptions {
+  /**
+   * Defer binary attachment reads. Enabled by default on synchronous positioned
+   * streams. For async-only streams, opt in and call loadAttachments() before
+   * reading the data or querying attachment values through complexProperties().
+   */
+  deferAttachments?: boolean;
+}
+
 /**
  * An implementation of TagLib::File for Matroska containers
  * (MKV, MKA, WebM).
@@ -146,8 +156,11 @@ export class MatroskaFile extends File {
    * Private constructor — use {@link MatroskaFile.open} instead.
    * @param stream - The underlying I/O stream.
    * @param readStyle - Detail level for audio property parsing.
+   * @param _deferAttachments - Whether to defer attachment payload reads.
    */
-  private constructor(stream: IOStream, readStyle: ReadStyle = ReadStyle.Average) {
+  private constructor(
+    stream: IOStream, readStyle: ReadStyle, private readonly _deferAttachments: boolean,
+  ) {
     super(stream);
     this._readStyle = readStyle;
   }
@@ -157,14 +170,17 @@ export class MatroskaFile extends File {
    * @param stream - The I/O stream to read from.
    * @param readProperties - Whether to parse audio properties.
    * @param readStyle - Detail level for audio property parsing.
+   * @param options - Configure how attachment data is loaded.
    * @returns A fully initialized {@link MatroskaFile} instance.
    */
   static async open(
     stream: IOStream,
     readProperties: boolean = true,
     readStyle: ReadStyle = ReadStyle.Average,
+    options: MatroskaOpenOptions = {},
   ): Promise<MatroskaFile> {
-    const f = new MatroskaFile(stream, readStyle);
+    const defer = options.deferAttachments ?? (stream.readBlockAtSync !== undefined);
+    const f = new MatroskaFile(stream, readStyle, defer);
     if (f.isOpen) {
       await f.read(readProperties, readStyle);
     }
@@ -174,6 +190,11 @@ export class MatroskaFile extends File {
   /** Returns the Matroska tag, or `null` if not present. */
   tag(): MatroskaTag | null {
     return this._tag;
+  }
+
+  /** Read deferred attachment payloads, preserving the stream position. */
+  async loadAttachments(): Promise<void> {
+    await this._tag?.loadAttachments();
   }
 
   /**
@@ -205,17 +226,23 @@ export class MatroskaFile extends File {
 
     if (!this._tag) this._tag = new MatroskaTag();
 
+    try {
+      await this.loadAttachments();
+    } catch {
+      // Do not write a file whose existing payloads could not be fully read.
+      return false;
+    }
     const newTagsData = this._tag.renderTags();
     const newAttachmentsData = this._tag.renderAttachments();
     const newChaptersData = this._chapters?.renderChapters() ?? null;
 
     switch (writeStyle) {
       case MatroskaWriteStyle.DoNotShrink:
-        return this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, true);
+        return await this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, true);
       case MatroskaWriteStyle.AvoidInsert:
-        return this.saveAvoidInsert(newTagsData, newAttachmentsData, newChaptersData);
+        return await this.saveAvoidInsert(newTagsData, newAttachmentsData, newChaptersData);
       default: // Compact
-        return this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, false);
+        return await this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, false);
     }
   }
 
@@ -990,7 +1017,7 @@ export class MatroskaFile extends File {
         this._attachmentsAllocatedSize = attachmentsEl.headSize + attachmentsEl.dataSize
           + await this.scanTrailingVoids(attachmentsEl.offset + attachmentsEl.headSize + attachmentsEl.dataSize, segmentEnd);
         if (!this._tag) this._tag = new MatroskaTag();
-        await this._tag.parseAttachments(this._stream, attachmentsEl);
+        await this._tag.parseAttachments(this._stream, attachmentsEl, this._deferAttachments);
       }
     }
 

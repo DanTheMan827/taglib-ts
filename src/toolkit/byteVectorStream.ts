@@ -56,19 +56,14 @@ export class ByteVectorStream extends IOStream {
    * @returns Resolves with a {@link ByteVector} containing the bytes read.
    */
   async readBlock(length: number): Promise<ByteVector> {
-    if (length <= 0) {
-      return new ByteVector();
-    }
+    const data = this.readBlockAtSync(this._position, length);
+    this._position += data.length;
+    return data;
+  }
 
-    const available = this._data.length - this._position;
-    if (available <= 0) {
-      return new ByteVector();
-    }
-
-    const toRead = Math.min(length, available);
-    const result = this._data.mid(this._position, toRead);
-    this._position += toRead;
-    return result;
+  override readBlockAtSync(offset: offset_t, length: number): ByteVector {
+    if (offset < 0 || offset >= this._data.length || length <= 0) return new ByteVector();
+    return this._data.mid(offset, Math.min(length, this._data.length - offset));
   }
 
   /**

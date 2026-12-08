@@ -17,6 +17,7 @@ import { MatroskaFile, MatroskaWriteStyle } from "../matroska/matroskaFile.js";
 import { MatroskaChapters } from "../matroska/matroskaChapters.js";
 import { TargetTypeValue } from "../matroska/matroskaTag.js";
 import { ByteVector } from "../byteVector.js";
+import { BlobStream } from "../toolkit/blobStream.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { PropertyMap } from "../toolkit/propertyMap.js";
 import { ReadStyle } from "../toolkit/types.js";
@@ -32,6 +33,24 @@ async function openMatroskaFile(
 ): Promise<MatroskaFile> {
   const stream = openTestStream(filename);
   return await MatroskaFile.open(stream, readProperties, readStyle);
+}
+
+class CountingMemoryStream extends ByteVectorStream {
+  bytesRead = 0;
+  override readBlockAtSync(offset: number, length: number): ByteVector {
+    const data = super.readBlockAtSync(offset, length);
+    this.bytesRead += data.length;
+    return data;
+  }
+}
+
+async function makeAttachmentFixture(size: number): Promise<ByteVector> {
+  const original = openTestStream("no-tags.mka") as ByteVectorStream;
+  const file = await MatroskaFile.open(original);
+  const data = new ByteVector(new Uint8Array(size).fill(0x78));
+  file.tag()!.attachedFiles.push({ data, fileName: "cover.jpg", mediaType: "image/jpeg", uid: 0xa7ac, description: "Cover" });
+  expect(await file.save()).toBe(true);
+  return original.data();
 }
 
 describe("Matroska", () => {
@@ -96,6 +115,68 @@ describe("Matroska", () => {
       expect(file.tag()?.title).toBe("handbrake");
     },
   );
+
+  it.each([
+    [65536, "407e3f401b4ad38f0f5c478ac3d9e429aed07e1c928386d9e1b7c1042b446faf"],
+    [524288, "c9e611ab8f01d7d78550917735a35a4ead51ee96d7280478e5a18d559fd62656"],
+  ] as const)("defers and preserves a %s-byte Matroska attachment", async (size, nativeDigest) => {
+    // C++: test_matroska.cpp – TestMatroska::testAttachedFileDataReadOnDemand
+    // and TestMatroska::testSaveUnrequestedAttachedFileData.
+    const fixture = await makeAttachmentFixture(size);
+    const stream = new CountingMemoryStream(fixture);
+    const file = await MatroskaFile.open(stream, true, ReadStyle.Fast);
+    expect(file.isValid).toBe(true);
+    const [attachment] = file.tag()!.attachedFiles;
+    expect(attachment).toMatchObject({ fileName: "cover.jpg", description: "Cover", uid: 0xa7ac });
+    expect(stream.bytesRead).toBeLessThan(4096);
+    const initialPosition = await stream.tell();
+    const before = stream.bytesRead;
+    expect(attachment.data.data.every(byte => byte === 0x78)).toBe(true);
+    expect(attachment.data.length).toBe(size);
+    expect(stream.bytesRead - before).toBe(size);
+    expect(await stream.tell()).toBe(initialPosition);
+
+    const saveStream = new CountingMemoryStream(fixture);
+    const unopenedAttachment = await MatroskaFile.open(saveStream, true, ReadStyle.Fast);
+    unopenedAttachment.tag()!.title = "Test title";
+    expect(saveStream.bytesRead).toBeLessThan(4096);
+    expect(await unopenedAttachment.save()).toBe(true);
+    expect(createHash("sha256").update(saveStream.data().data).digest("hex")).toBe(nativeDigest);
+
+    const reopened = await MatroskaFile.open(saveStream, true, ReadStyle.Accurate);
+    expect(reopened.isValid).toBe(true);
+    expect(reopened.tag()!.title).toBe("Test title");
+    const [preserved] = reopened.tag()!.attachedFiles;
+    expect(preserved.data.length).toBe(size);
+    expect(preserved.data.data.every(byte => byte === 0x78)).toBe(true);
+  });
+
+  it("loads opted-in async attachments without moving the cursor", async () => {
+    // TypeScript-only test.
+    const bytes = (await makeAttachmentFixture(65536)).data;
+    const blob = new Blob([new Uint8Array(bytes)]);
+    const stream = new BlobStream(blob);
+    const read = vi.spyOn(stream, "readBlock");
+    const file = await MatroskaFile.open(stream, true, ReadStyle.Fast, { deferAttachments: true });
+    expect(file.isValid).toBe(true);
+    expect(read.mock.calls.every(([length]) => length < 4096)).toBe(true);
+    const originalPosition = await stream.tell();
+    await file.loadAttachments();
+    expect(await stream.tell()).toBe(originalPosition);
+    expect(file.tag()!.attachedFiles[0].data.length).toBe(65536);
+    expect(read).toHaveBeenCalledWith(65536);
+    read.mockRestore();
+
+    const eager = await MatroskaFile.open(new BlobStream(blob));
+    expect(eager.tag()!.attachedFiles[0].data.length).toBe(65536);
+
+    const saveStream = new BlobStream(blob);
+    const pending = await MatroskaFile.open(saveStream, true, ReadStyle.Fast, { deferAttachments: true });
+    pending.tag()!.title = "Test title";
+    expect(await pending.save()).toBe(true);
+    expect(createHash("sha256").update(new Uint8Array(await saveStream.toBlob().arrayBuffer())).digest("hex"))
+      .toBe("407e3f401b4ad38f0f5c478ac3d9e429aed07e1c928386d9e1b7c1042b446faf");
+  });
 
   describe("Properties", () => {
     it("reads tracks and duration without the optional SeekHead", async () => {

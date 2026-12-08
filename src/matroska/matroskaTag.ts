@@ -5,6 +5,7 @@ import type { VariantMap } from "../toolkit/variant.js";
 import { Variant } from "../toolkit/variant.js";
 import { ByteVector } from "../byteVector.js";
 import { IOStream } from "../toolkit/ioStream.js";
+import { Position } from "../toolkit/types.js";
 import {
   EbmlId,
   readChildElements,
@@ -70,6 +71,8 @@ export interface AttachedFile {
   data: ByteVector;
   uid: number;
 }
+
+const deferredAttachmentData = new WeakMap<AttachedFile, { stream: IOStream; element: EbmlElement }>();
 
 /**
  * PropertyMap key ↔ Matroska tag name mapping table.
@@ -155,6 +158,7 @@ export class MatroskaTag extends Tag {
   private readonly _parsedTargetUids = new WeakMap<SimpleTag, TargetUids>();
   /** List of all attached files parsed from or to be written to the file. */
   private _attachedFiles: AttachedFile[] = [];
+  private _loadingAttachments: Promise<void> | null = null;
   /** Segment title from the Info element, used as fallback for `title`. */
   private _segmentTitle: string = "";
 
@@ -635,13 +639,15 @@ export class MatroskaTag extends Tag {
   /**
    * Parse Attachments element (0x1941A469) from the stream.
    */
-  async parseAttachments(stream: IOStream, attachmentsElement: EbmlElement): Promise<void> {
+  async parseAttachments(
+    stream: IOStream, attachmentsElement: EbmlElement, defer = stream.readBlockAtSync !== undefined,
+  ): Promise<void> {
     const dataOffset = attachmentsElement.offset + attachmentsElement.headSize;
     const children = await readChildElements(stream, dataOffset, attachmentsElement.dataSize);
 
     for (const child of children ?? []) {
       if (child.id === EbmlId.AttachedFile) {
-        await this.parseAttachedFile(stream, child);
+        await this.parseAttachedFile(stream, child, defer);
       }
     }
   }
@@ -744,12 +750,45 @@ export class MatroskaTag extends Tag {
     }
   }
 
+  /** Materialize deferred data while preserving the stream cursor. */
+  async loadAttachments(): Promise<void> {
+    const loading = this._loadingAttachments ??= this.loadDeferredAttachments();
+    try {
+      await loading;
+    } finally {
+      if (this._loadingAttachments === loading) this._loadingAttachments = null;
+    }
+  }
+
+  private async loadDeferredAttachments(): Promise<void> {
+    for (const file of this._attachedFiles) {
+      const pending = deferredAttachmentData.get(file);
+      if (!pending) continue;
+      const { stream, element } = pending;
+      if (stream.readBlockAtSync) {
+        // Invoke the getter, which also caches the result.
+        void file.data;
+        continue;
+      }
+      const position = await stream.tell();
+      try {
+        await stream.seek(element.offset + element.headSize, Position.Beginning);
+        const bytes = await stream.readBlock(element.dataSize);
+        if (bytes.length !== element.dataSize) throw new Error("Incomplete Matroska attachment");
+        if (deferredAttachmentData.get(file) === pending) file.data = bytes;
+      } finally {
+        await stream.seek(position, Position.Beginning);
+      }
+    }
+  }
+
   /**
    * Parse a single AttachedFile element and append it to `_attachedFiles`.
    * @param stream - The I/O stream to read from.
    * @param element - The AttachedFile EBML element to parse.
+   * @param defer - Whether to defer reading the binary payload.
    */
-  private async parseAttachedFile(stream: IOStream, element: EbmlElement): Promise<void> {
+  private async parseAttachedFile(stream: IOStream, element: EbmlElement, defer: boolean): Promise<void> {
     const dataOffset = element.offset + element.headSize;
     const children = await readChildElements(stream, dataOffset, element.dataSize);
     if (!children) return;
@@ -758,6 +797,7 @@ export class MatroskaTag extends Tag {
     let fileName = "";
     let mediaType = "";
     let data = new ByteVector();
+    let dataElement: EbmlElement | undefined;
     let uid = 0;
 
     for (const child of children) {
@@ -772,7 +812,8 @@ export class MatroskaTag extends Tag {
           mediaType = await readStringValue(stream, child);
           break;
         case EbmlId.AttachedFileData:
-          data = await readElementData(stream, child);
+          if (defer) dataElement = child;
+          else data = await readElementData(stream, child);
           break;
         case EbmlId.AttachedFileUID:
           uid = await readUintValue(stream, child);
@@ -780,6 +821,29 @@ export class MatroskaTag extends Tag {
       }
     }
 
-    this._attachedFiles.push({ description, fileName, mediaType, data, uid });
+    if (!dataElement) {
+      this._attachedFiles.push({ description, fileName, mediaType, data, uid });
+      return;
+    }
+
+    const file: AttachedFile = {
+      description, fileName, mediaType, uid,
+      get data() {
+        const pending = deferredAttachmentData.get(file);
+        if (!pending) return data;
+        const { stream, element } = pending;
+        if (!stream.readBlockAtSync) throw new Error("Call loadAttachments() before accessing deferred data");
+        const bytes = stream.readBlockAtSync(element.offset + element.headSize, element.dataSize);
+        if (bytes.length !== element.dataSize) throw new Error("Incomplete Matroska attachment");
+        file.data = bytes;
+        return data;
+      },
+      set data(value: ByteVector) {
+        data = value;
+        deferredAttachmentData.delete(file);
+      },
+    };
+    deferredAttachmentData.set(file, { stream, element: dataElement });
+    this._attachedFiles.push(file);
   }
 }
