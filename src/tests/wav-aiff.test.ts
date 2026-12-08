@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ApeTag } from "../ape/apeTag.js";
 import { RiffInfoTag } from "../riff/infoTag.js";
 import { WavFile } from "../riff/wav/wavFile.js";
 import { ByteVector, StringType } from "../byteVector.js";
@@ -343,6 +344,36 @@ describe("WAV", () => {
     await stream.seek(0);
     f = await WavFile.open(stream, true, ReadStyle.Average);
     expect(f.hasId3v2Tag).toBe(false);
+  });
+
+  it.each(["trailing APE tag", "oversized data chunk"])("saves readable WAV tags with a %s", async (fixture) => {
+    // C++: TestWAV::testTrailingAPETagIsNotAChunk, testSaveAfterOversizedDataChunk
+    const original = readTestDataBV("empty.wav");
+    const source = new ByteVector(original.data);
+    const ape = new ApeTag();
+    ape.title = "APE Title";
+    const trailing = ape.render();
+    if (fixture === "trailing APE tag") {
+      source.append(trailing);
+    } else {
+      const size = source.toUInt(40, false);
+      new DataView(source.data.buffer, source.data.byteOffset).setUint32(40, size + 100, true);
+    }
+    const stream = new ByteVectorStream(source);
+    const file = await WavFile.open(stream);
+    expect(file.isValid).toBe(true);
+    file.id3v2Tag!.title = "ID3v2 Title";
+    file.infoTag.title = "INFO Title";
+    expect(await file.save()).toBe(true);
+
+    const decoded = await WavFile.open(stream);
+    expect(decoded.id3v2Tag?.title).toBe("ID3v2 Title");
+    expect(decoded.infoTag.title).toBe("INFO Title");
+    expect(decoded.audioProperties()?.lengthInMilliseconds)
+      .toBe((await WavFile.open(new ByteVectorStream(original))).audioProperties()?.lengthInMilliseconds);
+    if (fixture === "trailing APE tag") {
+      expect(stream.data().mid(stream.data().length - trailing.length).equals(trailing)).toBe(true);
+    }
   });
 
   it("should read and write BEXT chunk", async () => {

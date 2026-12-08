@@ -28,6 +28,8 @@ interface ChunkInfo {
   size: number;
   /** Number of pad bytes appended after the data to align to an even boundary (0 or 1). */
   padding: number;
+  /** Whether the declared audio size ran past the end of the file. */
+  clamped?: boolean;
 }
 
 /**
@@ -145,7 +147,19 @@ export abstract class RiffFile extends File {
       return;
     }
 
-    // Append new chunk at end of file
+    // Insert after the last recognized chunk, ahead of any trailing data.
+    const last = this._chunks[this._chunks.length - 1];
+    if (!last) return;
+    if (last.clamped && !this._longForm) {
+      await this.insert(ByteVector.fromUInt(last.size, this._bigEndian), last.offset - 4, 4);
+      last.clamped = false;
+    }
+    let endOffset = last.offset + last.size + last.padding;
+    if (endOffset % 2) {
+      await this.insert(ByteVector.fromSize(1), endOffset, 0);
+      last.padding = 1;
+      endOffset++;
+    }
     const padding = data.length % 2 !== 0 ? 1 : 0;
     const header = ByteVector.fromString(
       name.padEnd(4, " ").substring(0, 4),
@@ -155,9 +169,7 @@ export abstract class RiffFile extends File {
     header.append(data);
     if (padding) header.append(0);
 
-    const endOffset = await this.fileLength();
-    await this.seek(endOffset);
-    await this.writeBlock(header);
+    await this.insert(header, endOffset, 0);
 
     this._chunks.push({
       name,
@@ -183,6 +195,7 @@ export abstract class RiffFile extends File {
     const delta = data.length + padding - oldSize;
     chunk.size = data.length;
     chunk.padding = padding;
+    chunk.clamped = false;
     for (let i = index + 1; i < this._chunks.length; i++) this._chunks[i].offset += delta;
     await this.updateFileSize();
   }
@@ -267,30 +280,40 @@ export abstract class RiffFile extends File {
         }
       }
 
-      let chunkSize = declaredSize;
+      let size = BigInt(declaredSize);
       if (this._longForm && chunkName === "data" && declaredSize === 0xffffffff && dataSize64 > 0n) {
-        chunkSize = dataSize64 > BigInt(available) ? available : Number(dataSize64);
+        size = dataSize64;
       }
-      // Clamp oversized chunks to the remaining file.
-      chunkSize = Math.min(chunkSize, available);
-      const padding = chunkSize % 2 !== 0 ? 1 : 0;
+      const clamped = size > BigInt(available);
+      if (clamped && chunkName !== (this._bigEndian ? "SSND" : "data")) break;
+      const chunkSize = clamped ? available : Number(size);
+      const next = dataOffset + chunkSize;
+      let padding = 0;
+      if (next % 2 && next < fileLen) {
+        await this.seek(next);
+        const probe = await this.readBlock(5);
+        if (probe.get(0) === 0 || isValidChunkName(probe.mid(1, 4).toString(StringType.Latin1))) {
+          padding = 1;
+        }
+      }
 
       this._chunks.push({
         name: chunkName,
         offset: dataOffset,
         size: chunkSize,
         padding,
+        clamped,
       });
 
       pos = dataOffset + chunkSize + padding;
     }
   }
 
-  /**
-   * Rewrites the 4-byte file-size field at byte offset 4 to reflect the current file length.
-   */
+  /** Rewrites the container size, excluding any trailing non-container data. */
   private async updateFileSize(): Promise<void> {
-    const size = (await this.fileLength()) - 8;
+    const last = this._chunks[this._chunks.length - 1];
+    if (!last) return;
+    const size = last.offset + last.size + last.padding - 8;
     await this.seek(4);
     await this.writeBlock(ByteVector.fromUInt(this._longForm ? 0xffffffff : size, this._bigEndian));
     if (this._longForm && this._ds64Offset > 0) {
