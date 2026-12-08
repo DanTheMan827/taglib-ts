@@ -81,18 +81,15 @@ async function findAudioTrack(stream: IOStream, atoms: Mp4Atoms): Promise<TrackI
     const data = await stream.readBlock(hdlr.length);
     if (!data.containsAt(ByteVector.fromString("soun", StringType.Latin1), 16)) continue;
 
-    info.trak = trak;
     const tkhd = trak.find("tkhd");
-    if (tkhd) {
-      await stream.seek(tkhd.offset);
-      const tkhdData = await stream.readBlock(tkhd.length);
-      const tkVersion = tkhdData.get(8);
-      if (tkVersion === 1 && tkhdData.length >= 8 + 20 + 4) {
-        info.trackId = tkhdData.toUInt(28);
-      } else if (tkhdData.length >= 8 + 12 + 4) {
-        info.trackId = tkhdData.toUInt(20);
-      }
-    }
+    if (!tkhd) continue;
+    await stream.seek(tkhd.offset);
+    const tkhdData = await stream.readBlock(tkhd.length);
+    if (tkhdData.length < 9) continue;
+    const idOffset = tkhdData.get(8) === 1 ? 28 : 20;
+    if (tkhdData.length < idOffset + 4) continue;
+    info.trackId = tkhdData.toUInt(idOffset);
+    info.trak = trak;
     return info;
   }
   return info;
@@ -107,6 +104,7 @@ async function getNextTrackId(stream: IOStream, atoms: Mp4Atoms): Promise<number
 
   await stream.seek(mvhd.offset);
   const data = await stream.readBlock(mvhd.length);
+  if (data.length < 9) return 0;
   const version = data.get(8);
   const nextTrackIdOffset = version === 1 ? 116 : 104;
   if (data.length >= nextTrackIdOffset + 4) return data.toUInt(nextTrackIdOffset);
@@ -122,6 +120,7 @@ async function setNextTrackId(stream: IOStream, atoms: Mp4Atoms, newId: number):
 
   await stream.seek(mvhd.offset);
   const data = await stream.readBlock(mvhd.length);
+  if (data.length < 9) return;
   const version = data.get(8);
   const nextTrackIdOffset = version === 1 ? 116 : 104;
   if (data.length >= nextTrackIdOffset + 4) {
@@ -164,12 +163,10 @@ async function findChapterTrak(
 
           await stream.seek(tkhd.offset);
           const tkhdData = await stream.readBlock(tkhd.length);
-          if (tkhdData.length < 24) continue;
-
-          const version = tkhdData.get(8);
-          const tid = version === 1 && tkhdData.length >= 32
-            ? tkhdData.toUInt(28)
-            : tkhdData.toUInt(20);
+          if (tkhdData.length < 9) continue;
+          const idOffset = tkhdData.get(8) === 1 ? 28 : 20;
+          if (tkhdData.length < idOffset + 4) continue;
+          const tid = tkhdData.toUInt(idOffset);
 
           if (tid === refTrackId) return t;
         }
@@ -467,7 +464,7 @@ async function findTrefEntry(stream: IOStream, tref: Mp4Atom, name: string): Pro
     const header = await stream.readBlock(8);
     const length = header.toUInt();
     if (header.length !== 8 || length < 8 || length > end - offset) return null;
-    if (header.mid(4, 4).toString(StringType.Latin1) === name) return { offset, length };
+    if (length >= 12 && header.mid(4, 4).toString(StringType.Latin1) === name) return { offset, length };
     offset += length;
   }
   return null;
@@ -693,6 +690,7 @@ async function mdatIsUsedByAnyTrack(
   if (!moov) return false;
 
   for (const stco of moov.findAll("stco", true)) {
+    if (stco.length < 16) continue;
     await stream.seek(stco.offset + 12);
     const data = await stream.readBlock(stco.length - 12);
     if (data.length < 4) continue;
@@ -707,6 +705,7 @@ async function mdatIsUsedByAnyTrack(
   }
 
   for (const co64 of moov.findAll("co64", true)) {
+    if (co64.length < 20) continue;
     await stream.seek(co64.offset + 12);
     const data = await stream.readBlock(co64.length - 12);
     if (data.length < 4) continue;
