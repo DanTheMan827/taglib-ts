@@ -175,13 +175,17 @@ export class FileRef {
       format = await detectOggSubFormat(stream);
     }
 
-    if (!format) {
-      format = await detectByContent(stream);
+    if (format) {
+      const file = await FileRef.instantiateFormat(format, stream, readProperties, readStyle);
+      if (file?.isValid) return file;
     }
 
-    if (!format) return null;
-
-    return await FileRef.instantiateFormat(format, stream, readProperties, readStyle);
+    await stream.seek(0);
+    const detected = await detectByContent(stream);
+    if (!detected || detected === format) return null;
+    await stream.seek(0);
+    const byContent = await FileRef.instantiateFormat(detected, stream, readProperties, readStyle);
+    return byContent?.isValid ? byContent : null;
   }
 
   /**

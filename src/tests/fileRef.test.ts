@@ -1,3 +1,4 @@
+import { MatroskaFile } from "../matroska/matroskaFile.js";
 /**
  * FileRef test — ported from test_fileref.cpp
  * Tests save/re-read cycle via FileRef for all supported formats.
@@ -277,4 +278,17 @@ it("detects real WMA as ASF without a known file extension", async () => {
   const ref = await FileRef.fromByteArray(readTestData("real_example.wma"), "sample.unknown");
   expect(ref.file()).toBeInstanceOf(AsfFile);
   expect(ref.tag()?.title).toBe("Wake Up, Get Up, Get Out There");
+});
+
+it.each([".flac", ".m4a"])("rewinds before identifying Matroska under %s", async ext => {
+  // C++: TestFileRef::testMatroskaWithOtherExtension (upstream 52d0f7cc).
+  const bytes = readTestData("no-tags.mka");
+  const direct = await FileRef.fromByteArray(bytes,"audio"+ext);
+  expect(direct.file()).toBeInstanceOf(MatroskaFile);
+  expect(direct.isValid).toBe(true);
+  class Named extends ByteVectorStream { override name(): string { return "audio"+ext; } }
+  const stream = new Named(bytes);
+  const ref = await FileRef.open(stream);
+  expect(ref.file()).toBeInstanceOf(MatroskaFile);
+  expect(ref.isValid).toBe(true);
 });
