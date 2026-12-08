@@ -640,6 +640,13 @@ const FORMATS: FormatTestCfg[] = [
     // sorted alphabetically + pictures last, matching C++ TagLib.
   },
   {
+    label: "Multiplexed OGG Vorbis",
+    testFile: "multiplex.ogg",
+    ext: ".ogg",
+    format: "ogg",
+    hasPicture: true,
+  },
+  {
     label: "OGG Opus",
     testFile: "correctness_gain_silent_output.opus",
     ext: ".opus",
