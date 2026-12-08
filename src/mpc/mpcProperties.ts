@@ -311,10 +311,10 @@ export class MpcProperties extends AudioProperties {
         const frameCount = this._sampleFrames - begSilence;
         if (frameCount > 0 && this._sampleRate > 0) {
           const length = (frameCount * 1000.0) / this._sampleRate;
-          if (length > 0 && length < 0x7fffffff) {
+          if (length > 0 && length + 0.5 <= 0x7fffffff) {
             this._lengthInMs = Math.trunc(length + 0.5);
             const bitrate = streamLength * 8 / length;
-            if (bitrate >= 0 && bitrate < 0x7fffffff) this._bitrate = Math.trunc(bitrate + 0.5);
+            if (bitrate >= 0 && bitrate + 0.5 <= 0x7fffffff) this._bitrate = Math.trunc(bitrate + 0.5);
           }
         }
       } else if (pt0 === 0x52 && pt1 === 0x47) {
@@ -424,10 +424,14 @@ export class MpcProperties extends AudioProperties {
 
     if (this._sampleFrames > 0 && this._sampleRate > 0) {
       const length = (this._sampleFrames * 1000.0) / this._sampleRate;
-      this._lengthInMs = Math.round(length);
-
-      if (this._bitrate === 0) {
-        this._bitrate = Math.round((streamLength * 8.0) / length);
+      if (length + 0.5 <= 0x7fffffff) {
+        this._lengthInMs = Math.trunc(length + 0.5);
+        if (this._bitrate === 0) {
+          const bitrate = (streamLength * 8.0) / length;
+          if (bitrate + 0.5 <= 0x7fffffff) {
+            this._bitrate = Math.trunc(bitrate + 0.5);
+          }
+        }
       }
     }
   }
