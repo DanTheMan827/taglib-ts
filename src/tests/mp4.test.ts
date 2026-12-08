@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Mp4File } from "../mp4/mp4File.js";
 import { Mp4Codec } from "../mp4/mp4Properties.js";
+import { ByteVector, StringType } from "../byteVector.js";
 import { Mp4Item } from "../mp4/mp4Tag.js";
 import type { Mp4Chapter } from "../mp4/mp4Chapter.js";
 import { Mp4ChapterHolder, chaptersEqual } from "../mp4/mp4Chapter.js";
@@ -588,6 +589,46 @@ describe("MP4", () => {
       expect(chapters[0].startTime).toBe(0);
       expect(chapters[1].startTime).toBe(1500);
     }
+  });
+
+  it("preserves unrelated track references when adding and removing QuickTime chapters", async () => {
+    // C++: test_mp4.cpp – TestMP4::testQTChapterListSharedTref
+    const { parseAtoms, renderAtom, updateParentSizes } = await import("../mp4/mp4AtomHelpers.js");
+    const stream = openMutableMp4Stream("no-tags.m4a");
+    const initial = await parseAtoms(stream);
+    const moov = initial.find("moov")!;
+    const audioTrak = moov.find("trak")!;
+    const tref = renderAtom("tref", renderAtom("tmcd", ByteVector.fromUInt(3)));
+    await stream.insert(tref, audioTrak.offset + audioTrak.length, 0);
+    await updateParentSizes(stream, [moov, audioTrak], tref.length);
+    const referenceNames = async (): Promise<string[][]> => {
+      const atoms = await parseAtoms(stream);
+      const audio = atoms.find("moov", "trak")!;
+      const groups: string[][] = [];
+      for (const atom of audio.children.filter(child => child.name === "tref")) {
+        const group: string[] = [];
+        for (let pos = atom.offset + 8; pos + 8 <= atom.offset + atom.length;) {
+          await stream.seek(pos);
+          const child = await stream.readBlock(8);
+          group.push(child.mid(4, 4).toString(StringType.Latin1));
+          const size = child.toUInt();
+          expect(size).toBeGreaterThanOrEqual(8);
+          pos += size;
+        }
+        groups.push(group);
+      }
+      return groups;
+    };
+    expect(await referenceNames()).toEqual([["tmcd"]]);
+    let file = await Mp4File.open(stream);
+    file.setQtChapters([{ title: "Chapter 1", startTime: 0 }, { title: "Chapter 2", startTime: 10000 }]);
+    expect(await file.save()).toBe(true);
+    expect(await referenceNames()).toEqual([["tmcd", "chap"]]);
+    file = await Mp4File.open(stream);
+    expect(await file.qtChapters()).toHaveLength(2);
+    file.setQtChapters([]);
+    expect(await file.save()).toBe(true);
+    expect(await referenceNames()).toEqual([["tmcd"]]);
   });
 
   it("testQTChapterListNonZeroFirstChapter", async () => {

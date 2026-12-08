@@ -93,7 +93,7 @@ export async function updateParentSizes(
  * mp4qtchapterlist.cpp.
  *
  * @param stream - The file stream.
- * @param atoms - Freshly-parsed atom tree (after the structural change).
+ * @param atoms - Atom tree before the layout change unless shiftLocations is false.
  * @param delta - Size of the inserted/removed region (positive = inserted).
  * @param insertOffset - File offset at which bytes were inserted/removed.
  */
@@ -102,12 +102,13 @@ export async function updateChunkOffsets(
   atoms: Mp4Atoms,
   delta: number,
   insertOffset: offset_t,
+  shiftLocations = true,
 ): Promise<void> {
   const moov = atoms.find("moov");
   if (moov) {
     // stco – 32-bit chunk offsets
     for (const atom of moov.findAll("stco", true)) {
-      if (atom.offset > insertOffset) atom.addToOffset(delta);
+      if (shiftLocations && atom.offset > insertOffset) atom.addToOffset(delta);
       await stream.seek(atom.offset + 12);
       const data = await stream.readBlock(atom.length - 12);
       let count = data.toUInt();
@@ -124,7 +125,7 @@ export async function updateChunkOffsets(
 
     // co64 – 64-bit chunk offsets
     for (const atom of moov.findAll("co64", true)) {
-      if (atom.offset > insertOffset) atom.addToOffset(delta);
+      if (shiftLocations && atom.offset > insertOffset) atom.addToOffset(delta);
       await stream.seek(atom.offset + 12);
       const data = await stream.readBlock(atom.length - 12);
       let count = data.toUInt();
@@ -143,7 +144,7 @@ export async function updateChunkOffsets(
   const moof = atoms.find("moof");
   if (moof) {
     for (const atom of moof.findAll("tfhd", true)) {
-      if (atom.offset > insertOffset) atom.addToOffset(delta);
+      if (shiftLocations && atom.offset > insertOffset) atom.addToOffset(delta);
       await stream.seek(atom.offset + 9);
       const data = await stream.readBlock(atom.length - 9);
       const flags = data.toUInt(0, 3);
