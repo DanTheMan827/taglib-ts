@@ -52,6 +52,25 @@ describe("MP4", () => {
     expect(reopened.tag()!.item("cnID")!.toLongLong()).toBe(9876543210n);
   });
 
+  it("finds the movie after an opaque stem atom with a 64-bit size", async () => {
+    // TypeScript-only test; native TagLib 834bf062 read the same values.
+    const data = readTestData("no-tags.m4a");
+    const movieOffset = 1497; // Existing media data precedes the movie.
+    expect(new TextDecoder().decode(data.subarray(movieOffset + 4, movieOffset + 8))).toBe("moov");
+    const stem = Uint8Array.from([0, 0, 0, 1, 0x73, 0x74, 0x65, 0x6d, 0, 0, 0, 0, 0, 0, 0, 16]);
+    const withStem = new Uint8Array(data.length + stem.length);
+    withStem.set(data.subarray(0, movieOffset));
+    withStem.set(stem, movieOffset);
+    withStem.set(data.subarray(movieOffset), movieOffset + stem.length);
+    const file = await Mp4File.open(new ByteVectorStream(withStem));
+    expect(file.isValid).toBe(true);
+    const props = file.audioProperties();
+    expect(props?.lengthInMilliseconds).toBe(3708);
+    expect(props?.bitrate).toBe(3);
+    expect(props?.sampleRate).toBe(44100);
+    expect(props?.channels).toBe(2);
+  });
+
   it("should read has-tags file", async () => {
     // C++: test_mp4.cpp – TestMP4::testHasTag
     const f = await openMp4File("has-tags.m4a");

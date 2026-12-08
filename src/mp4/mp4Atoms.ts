@@ -77,7 +77,7 @@ export class Mp4Atom {
 
     // "stem" is not parsed as a container (per C++ reference)
     if (atom.name === "stem") {
-      await stream.seek(atom.length - 8, Position.Current);
+      await stream.seek(atom.offset + atom.length, Position.Beginning);
       return atom;
     }
 
