@@ -6,6 +6,21 @@ import { ReadStyle } from "../toolkit/types.js";
 import { openTestStream, readTestDataBV } from "./testHelper.js";
 
 describe("WAV", () => {
+  it("writes RF64 tags without overwriting the size sentinel", async () => {
+    // C++: test_wav.cpp – TestWAV::testRF64Save
+    const stream = new ByteVectorStream(readTestDataBV("rf64.wav"));
+    const wav = await WavFile.open(stream);
+    expect(wav.isValid).toBe(true);
+    const dataSize = stream.data().toULongLong(28, false);
+    wav.tag().title = "RF64 title";
+    expect(await wav.save()).toBe(true);
+    const output = stream.data();
+    expect(output.toUInt(4, false)).toBe(0xffffffff);
+    expect(output.toULongLong(20, false)).toBe(BigInt(output.length - 8));
+    expect(output.toULongLong(28, false)).toBe(dataSize);
+    expect((await WavFile.open(stream)).tag().title).toBe("RF64 title");
+  });
+
   it("should test PCM properties", async () => {
     // TypeScript-only test
     const stream = openTestStream("empty.wav");

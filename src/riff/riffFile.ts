@@ -46,6 +46,10 @@ export abstract class RiffFile extends File {
   private _chunks: ChunkInfo[] = [];
   /** Format identifier read from bytes 8–11 of the file header (e.g. `"WAVE"`, `"AIFF"`). */
   private _format: string = "";
+  /** RF64/BW64 uses a sentinel at offset 4 and stores real sizes in ds64. */
+  private _longForm = false;
+  /** Offset of the first byte of the ds64 payload. */
+  private _ds64Offset = 0;
 
   /**
    * Protected constructor — subclasses call this to set up the stream and endianness.
@@ -265,7 +269,8 @@ export abstract class RiffFile extends File {
     }
 
     const fileId = header.mid(0, 4).toString(StringType.Latin1);
-    if (fileId !== "RIFF" && fileId !== "FORM") {
+    this._longForm = !this._bigEndian && (fileId === "RF64" || fileId === "BW64");
+    if (fileId !== "RIFF" && fileId !== "FORM" && !this._longForm) {
       this._valid = false;
       return;
     }
@@ -275,8 +280,9 @@ export abstract class RiffFile extends File {
     // Walk chunks
     let pos: offset_t = 12;
     const fileLen = await this.fileLength();
+    let dataSize64 = 0n;
 
-    while (pos + 8 <= fileLen) {
+    while (fileLen - pos >= 8) {
       if (this._chunks.length >= 50_000) {
         this._valid = false;
         return;
@@ -290,16 +296,24 @@ export abstract class RiffFile extends File {
       // Reject chunks whose 4-byte ID contains non-printable characters (< 0x20).
       if (!isValidChunkName(chunkName)) break;
 
-      let chunkSize = chunkHeader.toUInt(4, this._bigEndian);
-
-      // Clamp oversized chunks to available bytes rather than rejecting outright.
-      // Some encoders write a correct data chunk but with a slightly too-large
-      // declared size. Lenient parsers (ffmpeg, QuickTime) handle this by clamping.
-      if (pos + 8 + chunkSize > fileLen) {
-        chunkSize = fileLen - pos - 8;
+      const declaredSize = chunkHeader.toUInt(4, this._bigEndian);
+      const dataOffset = pos + 8;
+      const available = fileLen - dataOffset;
+      if (this._longForm && chunkName === "ds64" && this._chunks.length === 0 &&
+        Math.min(declaredSize, available) >= 28) {
+        const ds64 = await this.readBlock(28);
+        if (ds64.length === 28) {
+          this._ds64Offset = dataOffset;
+          dataSize64 = ds64.toULongLong(8, false);
+        }
       }
 
-      const dataOffset = pos + 8;
+      let chunkSize = declaredSize;
+      if (this._longForm && chunkName === "data" && declaredSize === 0xffffffff && dataSize64 > 0n) {
+        chunkSize = dataSize64 > BigInt(available) ? available : Number(dataSize64);
+      }
+      // Clamp oversized chunks to the remaining file.
+      chunkSize = Math.min(chunkSize, available);
       const padding = chunkSize % 2 !== 0 ? 1 : 0;
 
       this._chunks.push({
@@ -319,6 +333,10 @@ export abstract class RiffFile extends File {
   private async updateFileSize(): Promise<void> {
     const size = (await this.fileLength()) - 8;
     await this.seek(4);
-    await this.writeBlock(ByteVector.fromUInt(size, this._bigEndian));
+    await this.writeBlock(ByteVector.fromUInt(this._longForm ? 0xffffffff : size, this._bigEndian));
+    if (this._longForm && this._ds64Offset > 0) {
+      await this.seek(this._ds64Offset);
+      await this.writeBlock(ByteVector.fromULongLong(BigInt(size), false));
+    }
   }
 }

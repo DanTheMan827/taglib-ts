@@ -183,7 +183,8 @@ export class FileRef {
         await stream.seek(0);
         const header = await stream.readBlock(24);
         const codec = header.toUShort(20, false);
-        if (header.mid(12, 4).toString(StringType.Latin1) === "fmt " &&
+        if (header.startsWith(ByteVector.fromString("RIFF")) &&
+          header.mid(12, 4).toString(StringType.Latin1) === "fmt " &&
           (codec === 0x50 || codec === 0x55)) detected = null;
       }
       if (detected && detected !== format) {

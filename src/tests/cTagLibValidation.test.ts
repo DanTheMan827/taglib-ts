@@ -674,6 +674,13 @@ const FORMATS: FormatTestCfg[] = [
     // Latin1 encoding, 1024-byte padding.
   },
   {
+    label: "RF64 WAV",
+    testFile: "rf64.wav",
+    ext: ".wav",
+    format: "wav",
+    hasPicture: true,
+  },
+  {
     label: "AIFF",
     testFile: "empty.aiff",
     ext: ".aiff",
