@@ -5,6 +5,7 @@ import { RiffFile } from "../riffFile.js";
 import { WavProperties } from "./wavProperties.js";
 import { RiffInfoTag } from "../infoTag.js";
 import { PropertyMap } from "../../toolkit/propertyMap.js";
+import { CodePage } from "../../toolkit/charset.js";
 import { Id3v2Tag } from "../../mpeg/id3v2/id3v2Tag.js";
 import { CombinedTag } from "../../combinedTag.js";
 import type { Tag } from "../../tag.js";
@@ -243,15 +244,23 @@ export class WavFile extends RiffFile {
       this._id3v2ChunkIndex = this.chunkCount - 1;
     }
 
-    // Remove all existing LIST chunks, then re-add INFO if non-empty.
-    await this.removeAllChunks("LIST");
+    // Strip INFO and its encoding declaration without removing unrelated LIST chunks.
+    for (let i = this.chunkCount - 1; i >= 0; --i) {
+      if (this.chunkName(i) !== "LIST" || this.chunkDataSize(i) < 4) continue;
+      await this.seek(this.chunkOffset(i));
+      if ((await this.readBlock(4)).toString(StringType.Latin1) === "INFO") await this.removeChunkAt(i);
+    }
+    await this.removeAllChunks("CSET");
     this._infoChunkIndex = -1;
 
-    if (this._infoTag && !this._infoTag.isEmpty) {
+    const fields = this._infoTag?.render();
+    if (fields && fields.length > 0) {
       const infoData = ByteVector.fromString("INFO", StringType.Latin1);
-      infoData.append(this._infoTag.render());
-      await this.setChunkData("LIST", infoData);
+      infoData.append(fields);
+      await this.setChunkData("LIST", infoData, false);
       this._infoChunkIndex = this.chunkCount - 1;
+      const cset = ByteVector.fromUShort(CodePage.UTF8, false);
+      await this.setChunkData("CSET", cset.resize(8));
     }
 
     return true;
@@ -291,6 +300,8 @@ export class WavFile extends RiffFile {
     let fmtData: ByteVector | null = null;
     let streamLength = 0;
     let totalSamples = 0;
+    let codePage: number | undefined;
+    let infoData: ByteVector | undefined;
 
     for (let i = 0; i < this.chunkCount; i++) {
       const name = this.chunkName(i);
@@ -310,16 +321,18 @@ export class WavFile extends RiffFile {
           this._stream,
           this.chunkOffset(i),
         );
+      } else if (name === "CSET" && codePage === undefined && this.chunkDataSize(i) >= 2) {
+        await this.seek(this.chunkOffset(i));
+        const data = await this.readBlock(2);
+        if (data.length === 2) codePage = data.toUShort(0, false);
       } else if (name === "LIST") {
+        if (this.chunkDataSize(i) < 4) continue;
         await this.seek(this.chunkOffset(i));
         const subType = (await this.readBlock(4)).toString(StringType.Latin1);
         if (subType === "INFO" && this._infoChunkIndex < 0) {
           this._infoChunkIndex = i;
           const infoSize = this.chunkDataSize(i) - 4;
-          if (infoSize > 0) {
-            const infoData = await this.readBlock(infoSize);
-            this._infoTag = RiffInfoTag.readFrom(infoData);
-          }
+          infoData = await this.readBlock(infoSize);
         }
       } else if (name === "iXML") {
         this._hasiXML = true;
@@ -329,6 +342,9 @@ export class WavFile extends RiffFile {
         this._bextData = await this.chunkData(i);
       }
     }
+
+    // CSET may appear after LIST/INFO; parse it only after walking the chunks.
+    if (infoData) this._infoTag = RiffInfoTag.readFrom(infoData, codePage);
 
     // Ensure default ID3v2 tag exists
     if (!this._id3v2Tag) {

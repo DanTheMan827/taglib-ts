@@ -213,23 +213,24 @@ export abstract class RiffFile extends File {
   async removeChunk(name: string): Promise<void> {
     if (this.readOnly) return;
 
-    for (let i = 0; i < this._chunks.length; i++) {
-      if (this._chunks[i].name === name) {
-        const totalRemove = 8 + this._chunks[i].size + this._chunks[i].padding;
-        const chunkHeaderOffset = this._chunks[i].offset - 8;
+    const index = this._chunks.findIndex(chunk => chunk.name === name);
+    if (index >= 0) await this.removeChunkAt(index);
+  }
 
-        await this.removeBlock(chunkHeaderOffset, totalRemove);
-
-        // Shift subsequent chunk offsets
-        for (let j = i + 1; j < this._chunks.length; j++) {
-          this._chunks[j].offset -= totalRemove;
-        }
-
-        this._chunks.splice(i, 1);
-        await this.updateFileSize();
-        return;
-      }
+  /**
+   * Remove one chunk at a known index and shift all following offsets.
+   * @param index - The zero-based index in the chunk list.
+   */
+  protected async removeChunkAt(index: number): Promise<void> {
+    const chunk = this._chunks[index];
+    if (!chunk || this.readOnly) return;
+    const totalRemove = 8 + chunk.size + chunk.padding;
+    await this.removeBlock(chunk.offset - 8, totalRemove);
+    for (let j = index + 1; j < this._chunks.length; j++) {
+      this._chunks[j].offset -= totalRemove;
     }
+    this._chunks.splice(index, 1);
+    await this.updateFileSize();
   }
 
   /**

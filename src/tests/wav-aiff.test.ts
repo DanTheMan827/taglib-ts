@@ -53,8 +53,8 @@ describe("WAV", () => {
   });
 
   it.each([
-    [false, "859d54836ed96f674896996b17cd5cfd91635b55c786128bb945759f56039dcd"],
-    [true, "cfee636cefe4160ce3271856c150e2f7994b3b47aa313a2f31a814c6c960844a"],
+    [false, "670f6a39f44e842dcedeb776c52d170199a512b71227c3dcb32ba4de8c309ac6"],
+    [true, "5678bac8065008b1d4246b05cdee3381f879aa6e11db9687f042ad1039f8bbf7"],
   ] as const)("writes RF64 metadata with the correct sentinel (repair: %s)", async (repair, nativeDigest) => {
     // C++: test_wav.cpp – TestWAV::testRF64Save and testRF64SaveRepairsClobberedSize
     const data = readTestDataBV("rf64.wav");
@@ -299,7 +299,9 @@ describe("WAV", () => {
     expect(f.infoTag?.title).toBe("Title1");
 
     await f.save();
-    expect(await f.fileLength()).toBe(15898);
+    expect(await f.fileLength()).toBe(15914);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("c8b7524e7c57794e1fcff4cdbea2dd7f47b9b28c14285798266ccf91ff36f1ca");
     expect(await f.find(ByteVector.fromString("Title2"))).toBe(-1);
   });
 

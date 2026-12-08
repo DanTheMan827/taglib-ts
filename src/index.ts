@@ -49,6 +49,7 @@ export { FlacPicture } from "./flac/flacPicture.js";
 
 // RIFF
 export { RiffInfoTag } from "./riff/infoTag.js";
+export * as Charset from "./toolkit/charset.js";
 
 // MPEG
 export { MpegFile, MpegTagTypes } from "./mpeg/mpegFile.js";
