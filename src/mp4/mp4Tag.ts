@@ -163,6 +163,7 @@ const NAME_PROPERTY_PAIRS: [string, string][] = [
   ["disk", "DISCNUMBER"],
   ["cpil", "COMPILATION"],
   ["tmpo", "BPM"],
+  ["rate", "RATING"],
   ["cprt", "COPYRIGHT"],
   ["\u00A9lyr", "LYRICS"],
   ["\u00A9too", "ENCODING"],

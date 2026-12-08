@@ -11,6 +11,7 @@ import { Mp4ChapterHolder, chaptersEqual } from "../mp4/mp4Chapter.js";
 import type { IOStream } from "../toolkit/ioStream.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { ReadStyle } from "../toolkit/types.js";
+import { PropertyMap } from "../toolkit/propertyMap.js";
 import { openTestStream, readTestData } from "./testHelper.js";
 
 /** Casts `null` to `IOStream` for use in mock holders that never touch the stream. */
@@ -1071,5 +1072,22 @@ describe("MP4", () => {
       await holder.saveIfModified(NULL_STREAM);
       expect(holder.writeCount).toBe(3);
     }
+  });
+});
+
+describe("MP4 rating property", () => {
+  it("stores RATING in the rate atom and reads it after save", async () => {
+    // C++: test_mp4.cpp property map rating assertions (upstream 9174df7b).
+    const { file, stream } = await openMutableMp4File("no-tags.m4a");
+    const map = new PropertyMap();
+    map.replace("RATING", ["80"]);
+    expect(file.setProperties(map).size).toBe(0);
+    expect(file.tag()!.item("rate")?.toStringList()).toEqual(["80"]);
+    expect(file.properties().get("RATING")).toEqual(["80"]);
+    expect(await file.save()).toBe(true);
+    await stream.seek(0);
+    const reopened = await Mp4File.open(stream);
+    expect(reopened.tag()!.item("rate")?.toStringList()).toEqual(["80"]);
+    expect(reopened.properties().get("RATING")).toEqual(["80"]);
   });
 });
