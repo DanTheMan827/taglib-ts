@@ -275,6 +275,72 @@ describe("ASF", () => {
     expect(tag.contains("POPULARIMETER")).toBe(false);
   });
 
+  it("reads the upstream real-world ASF metadata map", async () => {
+    // C++: test_asf.cpp – TestASF::testPropertiesRealFile
+    const file = await openAsfFile("real_example.wma");
+    const props = file.properties();
+    const zeroGuid = "00000000-0000-0000-0000-000000000000";
+    const expected = {
+      TITLE: "Wake Up, Get Up, Get Out There",
+      ARTIST: "Shoji Meguro",
+      ALBUM: "Persona 5: Sounds of Rebellion",
+      REPLAYGAIN_TRACK_GAIN: "-8.27 dB",
+      REPLAYGAIN_TRACK_PEAK: "1.000000",
+      ENCODINGTIME: "131452413620000000",
+      PEAKVALUE: "32673",
+      AVERAGELEVEL: "8315",
+      ISVBR: "0",
+      WMFSDKVERSION: "12.0.15063.332",
+      WMFSDKNEEDED: "0.0.0.0000",
+      PROVIDER: "User Feedback",
+      DEVICECONFORMANCETEMPLATE: "L1",
+      MEDIAFOUNDATIONVERSION: "2.112",
+      TRACKNUMBER: "1",
+      GENRE: "Alternative",
+      ALBUMARTIST: "Shoji Meguro",
+      COLLECTIONGROUPID: zeroGuid,
+      COLLECTIONID: zeroGuid,
+      CONTENTID: zeroGuid,
+      MEDIACLASSPRIMARYID: "BC7D60D1-23E3-E24B-86A1-48A42A28441E",
+      MEDIACLASSSECONDARYID: zeroGuid,
+      UNIQUEFILEIDENTIFIER: ";",
+    };
+    expect(file.isValid).toBe(true);
+    for (const [key, value] of Object.entries(expected)) expect(props.get(key), key).toEqual([value]);
+  });
+
+  it("prefers the Windows Media rating on the upstream WMA fixture", async () => {
+    // C++: test_asf.cpp – TestASF::testRatingWma
+    const file = await openAsfFile("wma_rating.wma");
+    expect(file.isValid).toBe(true);
+    expect(file.audioProperties()).not.toBeNull();
+    const tag = file.tag()!;
+    const props = file.properties();
+    expect(props.get("RATING")).toEqual(["75"]);
+    expect(props.unsupportedData()).not.toContain("WM/SharedUserRating");
+    expect(props.unsupportedData()).not.toContain("POPULARIMETER");
+    const rating = tag.attribute("WM/SharedUserRating")[0];
+    expect(rating.type).toBe(AsfAttributeType.DWordType);
+    expect(rating.toUInt()).toBe(75);
+    expect(tag.attribute("POPULARIMETER")[0].type).toBe(AsfAttributeType.UnicodeType);
+  });
+
+  it("replaces differently cased ASF ReplayGain attributes without duplicating them", async () => {
+    // C++: test_asf.cpp – TestASF::testCaseInsensitiveAttributeNames
+    const { file, stream } = await openAsfFileCopy("silence-1.wma");
+    file.tag()!.setAttribute("REPLAYGAIN_TRACK_GAIN", AsfAttribute.fromString("-6.00 dB"));
+    expect(await file.save()).toBe(true);
+    await stream.seek(0);
+    const reopened = await AsfFile.open(stream);
+    const props = reopened.properties();
+    expect(props.get("REPLAYGAIN_TRACK_GAIN")).toEqual(["-6.00 dB"]);
+    props.replace("REPLAYGAIN_TRACK_GAIN", ["-7.00 dB"]);
+    reopened.setProperties(props);
+    expect(reopened.tag()!.contains("REPLAYGAIN_TRACK_GAIN")).toBe(false);
+    expect(reopened.tag()!.attribute("replaygain_track_gain")[0].toString()).toBe("-7.00 dB");
+    expect(reopened.properties().get("REPLAYGAIN_TRACK_GAIN")).toEqual(["-7.00 dB"]);
+  });
+
   it("should handle repeated save", async () => {
     // C++: test_asf.cpp – TestASF::testRepeatedSave
     const { file: f, stream } = await openAsfFileCopy("silence-1.wma");

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { describe, expect, it } from "vitest";
@@ -139,9 +140,12 @@ describe("Matroska", () => {
     expect(counted.payloadReads).toBe(1);
     expect(lazy.tag()!.attachedFiles[0]?.data.equals(cover)).toBe(true);
 
+    // C++: test_matroska.cpp – TestMatroska::testSaveUnrequestedAttachedFileData
     const lazySave = await MatroskaFile.open(counted, false, ReadStyle.Fast, { deferAttachments: true });
+    lazySave.tag()!.title = "Test title";
     expect(await lazySave.save()).toBe(true);
     const opened = await MatroskaFile.open(counted);
+    expect(opened.tag()?.title).toBe("Test title");
     expect(opened.tag()!.attachedFiles[0]?.data.equals(cover)).toBe(true);
   });
 
@@ -151,6 +155,27 @@ describe("Matroska", () => {
     expect(matroska.isValid).toBe(true);
     expect(matroska.audioProperties()).toBeNull();
     expect(matroska.tag()?.title).toBe("handbrake");
+  });
+
+  it.each([
+    [126, "355f6a61a4f47ffc1d7f7c0ad12fff8ce8fb9058c6873af33516bce295b512d1"],
+    [127, "0baf4f2b7632e327658d43913ea456cd6a3df813da85d9c3be407e271afce459"],
+    [128, "cb820f51d1d8ab07c2227a71b0dde300cb7a1a02d5113c7e6d162c0f8d163930"],
+    [16382, "c64fb0605ab81f5a0bcda1018c51f7a6a45d1f7eb65fef4d0d14b7cd440b3688"],
+    [16383, "5e55e77b5502a8a6920947919ab1fd6e43f27799be18700243876f4a0643d173"],
+    [16384, "8db3f9c44463bcbbf2a243b3b2af6b13705a8f49f523f41fe99fcb75737973bd"],
+  ] as const)("saves a %d-byte Matroska title at an EBML size boundary", async (length, digest) => {
+    // C++: test_matroska.cpp – TestMatroska::testSaveElementSizeAtLengthLimit
+    const stream = openTestStream("no-tags.mka");
+    const file = await MatroskaFile.open(stream);
+    const title = "a".repeat(length);
+    file.tag()!.title = title;
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(digest);
+    const reopened = await MatroskaFile.open(stream, true, ReadStyle.Accurate);
+    expect(reopened.isValid).toBe(true);
+    expect(reopened.tag()?.title).toBe(title);
+    expect(reopened.audioProperties()?.lengthInMilliseconds).toBe(444);
   });
 
   it("encodes EBML sizes on either side of reserved limits", async () => {

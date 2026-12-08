@@ -33,6 +33,40 @@ describe("ID3v1", () => {
     }
   });
 
+  it("uses the default, declared code page or explicit handler in that order", async () => {
+    // C++: TestID3v1::testAssumedCodePageDefaultIsLatin1, testCommentUsesCodePage,
+    // testUnsupportedCodePage, testUserHandlerBeatsCodePage
+    const oldPage = ID3v1Tag.assumedCodePage;
+    const oldHandler = ID3v1Tag.stringHandler;
+    const bytes = new ID3v1Tag().render();
+    const artist = Uint8Array.of(0x41, 0x20, 0x80, 0x20, 0x93, 0x71, 0x94);
+    bytes.data.set(artist, 33);
+    bytes.data.set(artist, 97);
+    bytes.set(126, 0x78); // An ID3v1.0 comment, not an ID3v1.1 track marker.
+    const stream = new ByteVectorStream(bytes);
+    try {
+      ID3v1Tag.assumedCodePage = 0;
+      expect((await ID3v1Tag.readFrom(stream, 0)).artist).toBe("A \u0080 \u0093q\u0094");
+      ID3v1Tag.assumedCodePage = 1252;
+      ID3v1Tag.assumedCodePage = 932;
+      expect(ID3v1Tag.assumedCodePage).toBe(1252);
+      const decoded = await ID3v1Tag.readFrom(stream, 0, 932);
+      expect(decoded.artist).toBe("A € “q”");
+      expect(decoded.comment).toContain("A € “q”");
+      expect(decoded.render().mid(33, artist.length).data).toEqual(artist);
+      ID3v1Tag.stringHandler = {
+        parse: () => "from the handler",
+        render: () => ByteVector.fromString("from the handler"),
+      };
+      const handled = await ID3v1Tag.readFrom(stream, 0, 1252);
+      expect(handled.artist).toBe("from the handler");
+      expect(handled.render().mid(33, 16).toString()).toBe("from the handler");
+    } finally {
+      ID3v1Tag.assumedCodePage = oldPage;
+      ID3v1Tag.stringHandler = oldHandler;
+    }
+  });
+
   it("should look up genre by index", () => {
     // C++: test_id3v1.cpp – TestID3v1::testGenres
     expect(genre(50)).toBe("Darkwave");

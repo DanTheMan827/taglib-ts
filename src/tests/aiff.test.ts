@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { openTestStream, reuseTestStream } from "./testHelper.js";
 import { AiffNativeTag } from "../riff/aiff/aiffNativeTag.js";
@@ -15,6 +16,27 @@ describe("AIFF", () => {
     expect(file.nativeTag.artist).toBe("Prosonus");
     expect(file.nativeTag.properties().get("COPYRIGHT")).toEqual(["Copyright 1991, Prosonus"]);
     expect(file.tag()?.title).toBe("");
+  });
+
+  it("writes native AIFF chunks byte for byte without inserting ID3v2", async () => {
+    // C++: test_aiff.cpp – TestAIFF::testSaveNativeFields
+    const stream = openTestStream("empty.aiff");
+    let file = await AiffFile.open(stream);
+    file.nativeTag.title = "TitleXXX";
+    file.nativeTag.artist = "Artist XXX";
+    file.nativeTag.setFieldText("(c) ", "Copyright XXX");
+    file.nativeTag.comment = "Comment XXX";
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("6599434aeb88d3400b35a623c9a1719cf51485dfa0a73cdecc37d2b3adcffad9");
+    file = await AiffFile.open(stream);
+    expect(file.hasId3v2Tag).toBe(false);
+    expect(file.nativeTag.properties().get("COPYRIGHT")).toEqual(["Copyright XXX"]);
+    file.nativeTag.title = "";
+    expect(await file.save()).toBe(true);
+    file = await AiffFile.open(stream);
+    expect(file.nativeTag.title).toBe("");
+    expect(file.nativeTag.artist).toBe("Artist XXX");
   });
 
   it("writes Mac Roman and reads it back", async () => {
