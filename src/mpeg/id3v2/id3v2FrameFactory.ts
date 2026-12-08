@@ -216,8 +216,11 @@ export class Id3v2FrameFactory {
       const converted = Id3v2FrameFactory.convertFrameId(frameHeader.frameId);
       frameHeader.frameId = converted;
     } else if (version === 3) {
-      const converted = Id3v2FrameFactory.convertFrameIdV3(frameHeader.frameId);
-      frameHeader.frameId = converted;
+      const id = frameHeader.frameId;
+      const padded = id.length === 4 && (id.get(3) === 0 || id.get(3) === 0x20);
+      frameHeader.frameId = padded
+        ? Id3v2FrameFactory.convertFrameId(id.mid(0, 3))
+        : Id3v2FrameFactory.convertFrameIdV3(id);
     }
 
     const totalFrameSize = headerSize + frameHeader.frameSize;
