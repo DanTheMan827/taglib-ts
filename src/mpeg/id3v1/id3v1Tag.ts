@@ -2,6 +2,7 @@
 
 import { ByteVector, StringType } from "../../byteVector.js";
 import { Tag } from "../../tag.js";
+import { type CharsetStringHandler, decodeCharset, encodeCharset, LATIN1_CODE_PAGE, supportsCodePage } from "../../toolkit/charset.js";
 import { IOStream } from "../../toolkit/ioStream.js";
 import type { offset_t } from "../../toolkit/types.js";
 import {
@@ -13,7 +14,7 @@ import {
  * ID3v1 tag implementation.
  *
  * ID3v1 is a fixed 128-byte tag appended to the end of an MP3 file.
- * Field lengths are fixed and strings are Latin1-encoded.
+ * Field lengths are fixed and strings default to ISO 8859-1 (Latin-1).
  */
 export class ID3v1Tag extends Tag {
   /** The track title. */
@@ -31,9 +32,22 @@ export class ID3v1Tag extends Tag {
   /** The genre index into the ID3v1 genre table (255 = unknown). */
   private _genre: number = 255;
 
+  /** Code page assumed when none is supplied while reading an existing tag. */
+  private static codePage = 0;
+  /** Override for fixed-width tag text fields. */
+  static stringHandler: CharsetStringHandler | undefined;
+  /** Actual encoding used to read and write this tag. */
+  private charset = LATIN1_CODE_PAGE;
+
   /** Creates a new, empty ID3v1Tag. */
   constructor() {
     super();
+  }
+
+  /** The configured fallback for reads; zero uses Latin-1. */
+  static get assumedCodePage(): number { return ID3v1Tag.codePage; }
+  static set assumedCodePage(page: number) {
+    if (page === 0 || supportsCodePage(page)) ID3v1Tag.codePage = page;
   }
 
   /**
@@ -41,8 +55,9 @@ export class ID3v1Tag extends Tag {
    * specified offset. The offset should point to the first byte of the
    * 128-byte tag (i.e. the "T" in "TAG"). Returns a `Promise<ID3v1Tag>`.
    */
-  static async readFrom(stream: IOStream, tagOffset: offset_t): Promise<ID3v1Tag> {
+  static async readFrom(stream: IOStream, tagOffset: offset_t, codePage = 0): Promise<ID3v1Tag> {
     const tag = new ID3v1Tag();
+    tag.charset = (supportsCodePage(codePage) ? codePage : ID3v1Tag.codePage) || LATIN1_CODE_PAGE;
 
     await stream.seek(tagOffset);
     const data = await stream.readBlock(128);
@@ -155,29 +170,21 @@ export class ID3v1Tag extends Tag {
 
     data.append(ID3v1Tag.fileIdentifier());
     data.append(
-      ByteVector.fromString(this._title, StringType.Latin1).resize(30),
+      this.renderString(this._title).resize(30),
     );
     data.append(
-      ByteVector.fromString(this._artist, StringType.Latin1).resize(30),
+      this.renderString(this._artist).resize(30),
     );
     data.append(
-      ByteVector.fromString(this._album, StringType.Latin1).resize(30),
+      this.renderString(this._album).resize(30),
     );
     data.append(
-      ByteVector.fromString(this._year, StringType.Latin1).resize(4),
+      this.renderString(this._year).resize(4),
     );
 
-    if (this._track > 0) {
-      data.append(
-        ByteVector.fromString(this._comment, StringType.Latin1).resize(28),
-      );
-      data.append(0x00);
-      data.append(this._track & 0xff);
-    } else {
-      data.append(
-        ByteVector.fromString(this._comment, StringType.Latin1).resize(30),
-      );
-    }
+    data.append(this.renderString(this._comment).resize(28));
+    data.append(0);
+    data.append(this._track & 0xff);
 
     data.append(this._genre & 0xff);
 
@@ -226,6 +233,11 @@ export class ID3v1Tag extends Tag {
    * @returns The trimmed string.
    */
   private parseString(data: ByteVector): string {
-    return data.toString(StringType.Latin1).replace(/\0+$/, "").trimEnd();
+    return ID3v1Tag.stringHandler?.parse(data) ?? decodeCharset(data, this.charset).trim();
+  }
+
+  /** Encode a field with the resolved code page or installed override. */
+  private renderString(text: string): ByteVector {
+    return ID3v1Tag.stringHandler?.render(text) ?? encodeCharset(text, this.charset);
   }
 }

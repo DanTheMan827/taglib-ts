@@ -1,7 +1,27 @@
 import { describe, expect, it } from "vitest";
+import { ByteVector } from "../byteVector.js";
+import { ID3v1Tag } from "../mpeg/id3v1/id3v1Tag.js";
+import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { genre, genreIndex, genreList, genreMap } from "../mpeg/id3v1/id3v1Genres.js";
 
 describe("ID3v1", () => {
+  it("lets an explicit code page override the default and round-trip legacy bytes", async () => {
+    // C++: test_id3v1.cpp – TestID3v1::testConstructorCodePage
+    const initial = ID3v1Tag.assumedCodePage;
+    try {
+      ID3v1Tag.assumedCodePage = 65001;
+      const raw = new ID3v1Tag().render();
+      const ansi = Uint8Array.of(0x43, 0x61, 0x66, 0xe9, 0x20, 0x80);
+      raw.data.set(ansi, 33);
+      const tag = await ID3v1Tag.readFrom(new ByteVectorStream(raw), 0, 1252);
+      expect(tag.artist).toBe("Café €");
+      expect(tag.render().mid(33, ansi.length).equals(new ByteVector(ansi))).toBe(true);
+      expect((await ID3v1Tag.readFrom(new ByteVectorStream(raw), 0)).artist).toBe("");
+    } finally {
+      ID3v1Tag.assumedCodePage = initial;
+    }
+  });
+
   it("should look up genre by index", () => {
     // C++: test_id3v1.cpp – TestID3v1::testGenres
     expect(genre(50)).toBe("Darkwave");

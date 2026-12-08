@@ -1,6 +1,6 @@
 /** @packageDocumentation RIFF INFO tag implementation. Reads and writes metadata stored in a LIST/INFO chunk. */
 
-import { decodeCharset, LATIN1_CODE_PAGE, supportsCodePage, UTF8_CODE_PAGE } from "../toolkit/charset.js";
+import { type CharsetStringHandler, decodeCharset, LATIN1_CODE_PAGE, supportsCodePage, UTF8_CODE_PAGE } from "../toolkit/charset.js";
 import { ByteVector, StringType } from "../byteVector.js";
 import { Tag } from "../tag.js";
 import { PropertyMap } from "../toolkit/propertyMap.js";
@@ -55,6 +55,8 @@ export class RiffInfoTag extends Tag {
   private _fields: Map<string, string> = new Map();
   /** Assumed code page for files without a declaration; zero uses Latin-1. */
   private static codePage = 0;
+  /** When installed, takes precedence over the declared or assumed code page. */
+  static stringHandler: CharsetStringHandler | undefined;
 
   /** The fallback code page for files that do not declare one. */
   static get assumedCodePage(): number { return RiffInfoTag.codePage; }
@@ -215,7 +217,7 @@ export class RiffInfoTag extends Tag {
         try { utf8Check.decode(raw.data); }
         catch { charset = LATIN1_CODE_PAGE; }
       }
-      const value = decodeCharset(raw, charset);
+      const value = RiffInfoTag.stringHandler?.parse(data.mid(pos, size)) ?? decodeCharset(raw, charset);
       if (value !== "") {
         tag._fields.set(id.toUpperCase(), value);
       }
@@ -343,7 +345,7 @@ export class RiffInfoTag extends Tag {
       const idBytes = ByteVector.fromString(idStr, StringType.Latin1);
 
       // Value as null-terminated UTF-8
-      const valueBytes = ByteVector.fromString(value, StringType.UTF8);
+      const valueBytes = RiffInfoTag.stringHandler?.render(value) ?? ByteVector.fromString(value, StringType.UTF8);
       const dataSize = valueBytes.length + 1; // +1 for null terminator
 
       result.append(idBytes);
