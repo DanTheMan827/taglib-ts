@@ -117,7 +117,7 @@ class VariableLengthInput {
     while (true) {
       this.bitsAvailable--;
       if (this.bitBuffer & (1 << this.bitsAvailable)) break;
-      result++;
+      result = (result + 1) >>> 0;
       if (this.bitsAvailable === 0 && !await this.refillBitBuffer()) {
         return { value: 0, ok: false };
       }
@@ -126,13 +126,13 @@ class VariableLengthInput {
     let remaining = k;
     while (remaining !== 0) {
       if (this.bitsAvailable >= remaining) {
-        result = ((result << remaining) >>> 0) |
-          ((this.bitBuffer >>> (this.bitsAvailable - remaining)) & MASK_TABLE[remaining]);
+        result = ((result << remaining) |
+          ((this.bitBuffer >>> (this.bitsAvailable - remaining)) & MASK_TABLE[remaining])) >>> 0;
         this.bitsAvailable -= remaining;
         remaining = 0;
       } else {
-        result = ((result << this.bitsAvailable) >>> 0) |
-          (this.bitBuffer & MASK_TABLE[this.bitsAvailable]);
+        result = ((result << this.bitsAvailable) |
+          (this.bitBuffer & MASK_TABLE[this.bitsAvailable])) >>> 0;
         remaining -= this.bitsAvailable;
         if (!await this.refillBitBuffer()) {
           return { value: 0, ok: false };
@@ -140,7 +140,7 @@ class VariableLengthInput {
       }
     }
 
-    return { value: result, ok: true };
+    return { value: result | 0, ok: true };
   }
 
   /**
