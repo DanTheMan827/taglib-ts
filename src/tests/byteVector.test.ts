@@ -383,3 +383,17 @@ describe("ByteVector", () => {
     });
   });
 });
+
+it("indexes and mutates slices independently of their original ByteVector", () => {
+  // C++: TestByteVector::testIndex in test_bytevector.cpp (upstream 50ca520b).
+  const original = ByteVector.fromString("0123456789");
+  const first = original.mid(3, 4);
+  expect(first.get(0)).toBe(0x33);
+  expect(first.get(3)).toBe(0x36);
+  const last = original.mid(7);
+  expect(last.get(0)).toBe(0x37);
+  expect(last.get(2)).toBe(0x39);
+  last.set(2, 0x58);
+  expect(last.toString()).toBe("78X");
+  expect(original.get(9)).toBe(0x39);
+});
