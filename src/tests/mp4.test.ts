@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { Mp4CoverArtFormat, Mp4Item } from "../mp4/mp4Tag.js";
 import { Mp4File } from "../mp4/mp4File.js";
+import { Mp4Codec } from "../mp4/mp4Properties.js";
 import type { Mp4Chapter } from "../mp4/mp4Chapter.js";
 import { Mp4ChapterHolder, chaptersEqual } from "../mp4/mp4Chapter.js";
 import type { IOStream } from "../toolkit/ioStream.js";
@@ -69,6 +70,23 @@ describe("MP4", () => {
     expect(props?.bitrate).toBe(3);
     expect(props?.sampleRate).toBe(44100);
     expect(props?.channels).toBe(2);
+  });
+
+  it.each([
+    ["ac3.m4a", Mp4Codec.AC3, "ac-3", 1000, 48000, 16, 131],
+    ["eac3.m4a", Mp4Codec.EAC3, "ec-3", 1000, 48000, 16, 128],
+    ["flac.m4a", Mp4Codec.FLAC, "fLaC", 1000, 48000, 16, 108],
+    ["flac96.m4a", Mp4Codec.FLAC, "fLaC", 1000, 96000, 24, 847],
+    ["opus.m4a", Mp4Codec.Opus, "Opus", 1007, 48000, 16, 122],
+  ] as const)("reads native codec properties for %s", async (fixture, codec, codecId, duration, sampleRate, bits, bitrate) => {
+    // C++: test_mp4.cpp – TestMP4::testPropertiesAC3, testPropertiesEAC3, testPropertiesFLAC,
+    // testPropertiesFLACHighResolution, and testPropertiesOpus.
+    const file = await openMp4File(fixture);
+    expect(file.isValid).toBe(true);
+    expect(file.audioProperties()).toMatchObject({
+      codec, codecId, lengthInMilliseconds: duration, channels: 2, sampleRate,
+      bitsPerSample: bits, bitrate, isEncrypted: false,
+    });
   });
 
   it("should read has-tags file", async () => {
