@@ -26,6 +26,7 @@ import {
   renderEbmlElement,
   renderUintElement,
   type EbmlElement,
+  type EbmlReadBudget,
 } from "./ebml/ebmlElement.js";
 
 /**
@@ -1166,12 +1167,13 @@ export class MatroskaFile extends File {
     positions: Map<number, number>,
   ): Promise<boolean> {
     const dataOffset = seekHeadEl.offset + seekHeadEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, seekHeadEl.dataSize);
+    const budget = { count: 0 };
+    const children = await readChildElements(this._stream, dataOffset, seekHeadEl.dataSize, budget);
 
     if (!children) return false;
     for (const child of children) {
       if (child.id === EbmlId.Seek) {
-        await this.parseSeekEntry(segmentDataOffset, child, positions);
+        await this.parseSeekEntry(segmentDataOffset, child, positions, budget);
       }
     }
     return true;
@@ -1182,21 +1184,25 @@ export class MatroskaFile extends File {
    * @param segmentDataOffset - Absolute byte offset of the segment data start.
    * @param seekEl - The Seek EBML element to parse.
    * @param positions - Map to update with element ID → file offset.
+   * @param budget - Shared element count of the SeekHead master.
    */
   private async parseSeekEntry(
     segmentDataOffset: number,
     seekEl: EbmlElement,
     positions: Map<number, number>,
+    budget: EbmlReadBudget,
   ): Promise<void> {
-    const entry = await this.readSeekFields(seekEl);
+    const entry = await this.readSeekFields(seekEl, budget);
     if (entry && Number.isSafeInteger(segmentDataOffset + entry.position)) {
       positions.set(entry.id, segmentDataOffset + entry.position);
     }
   }
 
   /** Read the first usable ID and position of an individual SeekHead entry. */
-  private async readSeekFields(seekEl: EbmlElement): Promise<{ id: number; position: number } | null> {
-    const children = await readChildElements(this._stream, seekEl.offset + seekEl.headSize, seekEl.dataSize);
+  private async readSeekFields(
+    seekEl: EbmlElement, budget?: EbmlReadBudget,
+  ): Promise<{ id: number; position: number } | null> {
+    const children = await readChildElements(this._stream, seekEl.offset + seekEl.headSize, seekEl.dataSize, budget);
     let id = 0;
     let position: number | undefined;
     for (const child of children ?? []) {
@@ -1252,10 +1258,11 @@ export class MatroskaFile extends File {
     }
 
     const dataOffset = tracksEl.offset + tracksEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, tracksEl.dataSize);
+    const budget = { count: 0 };
+    const children = await readChildElements(this._stream, dataOffset, tracksEl.dataSize, budget);
 
     for (const child of children ?? []) {
-      if (child.id === EbmlId.TrackEntry && await this.parseTrackEntry(child)) {
+      if (child.id === EbmlId.TrackEntry && await this.parseTrackEntry(child, budget)) {
         return;
       }
     }
@@ -1264,11 +1271,12 @@ export class MatroskaFile extends File {
   /**
    * Extract audio properties from an eligible TrackEntry and apply them together.
    * @param trackEntryEl - The TrackEntry EBML element to parse.
+   * @param budget - Shared element count of the Tracks master.
    * @returns Whether this entry supplied a complete, representable audio description.
    */
-  private async parseTrackEntry(trackEntryEl: EbmlElement): Promise<boolean> {
+  private async parseTrackEntry(trackEntryEl: EbmlElement, budget: EbmlReadBudget): Promise<boolean> {
     const dataOffset = trackEntryEl.offset + trackEntryEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, trackEntryEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, trackEntryEl.dataSize, budget);
 
     let codecId = "";
     let frequency = 0;
@@ -1280,7 +1288,7 @@ export class MatroskaFile extends File {
         codecId = await readStringValue(this._stream, child);
       } else if (child.id === EbmlId.Audio) {
         const fields = await readChildElements(
-          this._stream, child.offset + child.headSize, child.dataSize,
+          this._stream, child.offset + child.headSize, child.dataSize, budget,
         );
         for (const field of fields ?? []) {
           switch (field.id) {
