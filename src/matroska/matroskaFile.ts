@@ -877,7 +877,7 @@ export class MatroskaFile extends File {
     // Find the Segment element
     const FAST_SCAN_LIMIT = 512 * 1024;
     const segmentSearchEnd = readStyle === ReadStyle.Fast ? Math.min(fileLength, FAST_SCAN_LIMIT) : fileLength;
-    const segment = await findElement(this._stream, EbmlId.Segment, segmentSearchEnd);
+    const segment = await findElement(this._stream, EbmlId.Segment, fileLength, segmentSearchEnd);
     if (!segment) {
       this._valid = false;
       return;
@@ -912,7 +912,7 @@ export class MatroskaFile extends File {
         // Check if the element immediately after SeekHead is a Void (SeekHead padding)
         const afterSeekHead = el.offset + el.headSize + el.dataSize;
         await this._stream.seek(afterSeekHead, Position.Beginning);
-        const maybeVoid = await readElement(this._stream, segmentEnd);
+        const maybeVoid = afterSeekHead < maxScanOffset ? await readElement(this._stream, segmentEnd) : null;
         if (maybeVoid && maybeVoid.id === EbmlId.VoidElement) {
           this._voidAfterSeekHeadEl = maybeVoid;
         }
@@ -931,9 +931,8 @@ export class MatroskaFile extends File {
       await skipElement(this._stream, el);
     }
 
-    // If no SeekHead was found, do a fallback full-segment scan for missing elements.
-    // (When a SeekHead is present we trust its entries and do not scan further.)
-    if (!seekHeadFound &&
+    // In non-Fast modes, fall back to a full scan when no SeekHead was found.
+    if (readStyle !== ReadStyle.Fast && !seekHeadFound &&
         (!elementPositions.has(EbmlId.Tags) || !elementPositions.has(EbmlId.Attachments))) {
       const scanFrom = await this._stream.tell();
       await this._stream.seek(scanFrom, Position.Beginning);

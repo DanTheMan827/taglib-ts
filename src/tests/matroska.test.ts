@@ -6,6 +6,7 @@ import { FileRef } from "../fileRef.js";
 import {
   EbmlId,
   combineByteVectors,
+  encodeVint,
   readChildElements,
   readElement,
   renderEbmlElement,
@@ -75,6 +76,26 @@ describe("Matroska", () => {
     expect(reopened.isValid).toBe(true);
     expect(reopened.tag()?.title).toBe("Unknown size");
   });
+
+  it.each([ReadStyle.Fast, ReadStyle.Average, ReadStyle.Accurate])(
+    "reads tags in a segment longer than the fast scan window (style %s)",
+    async readStyle => {
+      // C++: test_matroska.cpp – TestMatroska::testFastReadStyleLargeSegment
+      const original = new ByteVector(new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "tags-before-cues.mkv"))));
+      expect(original.length).toBe(3412);
+      const padding = new ByteVector(new Uint8Array(1024 * 1024));
+      const voidElement = combineByteVectors([
+        new ByteVector(Uint8Array.of(EbmlId.VoidElement)), encodeVint(padding.length, 8), padding,
+      ]);
+      const fileData = combineByteVectors([
+        original.mid(0, 0x2c), encodeVint(original.length - 0x34 + voidElement.length, 8),
+        original.mid(0x34), voidElement,
+      ]);
+      const file = await MatroskaFile.open(new ByteVectorStream(fileData), true, readStyle);
+      expect(file.isValid).toBe(true);
+      expect(file.tag()?.title).toBe("handbrake");
+    },
+  );
 
   describe("Properties", () => {
     it("reads tracks and duration without the optional SeekHead", async () => {

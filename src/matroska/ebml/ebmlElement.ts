@@ -198,8 +198,10 @@ export async function skipElement(stream: IOStream, element: EbmlElement): Promi
 /**
  * Find a specific element by ID within a range. Skips unmatched elements.
  */
-export async function findElement(stream: IOStream, targetId: number, maxOffset: number): Promise<EbmlElement | null> {
-  while ((await stream.tell()) < maxOffset) {
+export async function findElement(
+  stream: IOStream, targetId: number, maxOffset: number, maxScanOffset: number = maxOffset,
+): Promise<EbmlElement | null> {
+  while ((await stream.tell()) < maxScanOffset) {
     const element = await readElement(stream, maxOffset);
     if (!element) return null;
     if (element.id === targetId) return element;
