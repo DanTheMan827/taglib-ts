@@ -29,6 +29,8 @@ import {
   renderString,
 } from "./asfUtils.js";
 
+const MAX_ASF_HEADER_OBJECT_COUNT = 50_000;
+
 // ---------------------------------------------------------------------------
 // Internal object hierarchy for ASF parsing / saving
 // ---------------------------------------------------------------------------
@@ -532,7 +534,7 @@ export class AsfFile extends File {
     this._headerSize = headerSizeResult.value;
 
     const numObjectsResult = await readDWORD(this);
-    if (!numObjectsResult.ok) {
+    if (!numObjectsResult.ok || numObjectsResult.value > MAX_ASF_HEADER_OBJECT_COUNT) {
       this._valid = false;
       return;
     }
