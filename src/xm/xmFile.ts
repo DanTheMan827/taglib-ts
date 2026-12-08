@@ -176,6 +176,7 @@ export class XmFile extends File {
       }
 
       let sampleHeaderSize = 0;
+      let sampleDataSize = 0;
       if (sampleCount > 0) {
         await this.seek(pos + 29);
         if (instrumentHeaderSize < 33) return false;
@@ -191,6 +192,7 @@ export class XmFile extends File {
           await this.seek(pos);
           const slData = await this.readBlock(4);
           if (slData.length < 4) return false;
+          sampleDataSize += slData.toUInt(0, false);
 
           if (sampleHeaderSize > 18) {
             await this.seek(pos + 18);
@@ -205,6 +207,8 @@ export class XmFile extends File {
         }
         pos += sampleHeaderSize;
       }
+      // The instrument’s sample data follows all of its headers.
+      pos += sampleDataSize;
     }
 
     return true;
