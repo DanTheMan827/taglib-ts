@@ -13,6 +13,14 @@ import { Id3v2Tag } from "./id3v2/id3v2Tag.js";
 import { MpegHeader } from "./mpegHeader.js";
 import { MpegProperties } from "./mpegProperties.js";
 
+/** Block size for frame and ID3v2 signature scans. */
+const MPEG_SCAN_BLOCK_SIZE = 64 * 1024;
+
+/** Check MPEG synchronization from two adjacent, unsigned input bytes. */
+function isFrameSync(first: number, second: number): boolean {
+  return first === 0xff && second !== 0xff && (second & 0xe0) === 0xe0;
+}
+
 // =============================================================================
 // Enums
 // =============================================================================
@@ -279,7 +287,7 @@ export class MpegFile extends File {
    */
   async firstFrameOffset(): Promise<offset_t> {
     let position: offset_t = 0;
-    if (this._id3v2Tag) {
+    if (this._id3v2Tag && this._id3v2Location >= 0) {
       position = this._id3v2Location + this._id3v2OriginalSize;
     }
     return await this.nextFrameOffset(position);
@@ -310,7 +318,8 @@ export class MpegFile extends File {
    * @returns The file offset of the next valid frame, or `-1` if not found.
    */
   async nextFrameOffset(position: offset_t): Promise<offset_t> {
-    const bufSize = File.bufferSize();
+    position = Math.max(0, position);
+    const bufSize = MPEG_SCAN_BLOCK_SIZE;
     let prevByte = -1;
     const flen = await this.fileLength();
 
@@ -320,9 +329,9 @@ export class MpegFile extends File {
       if (buffer.isEmpty) return -1;
 
       for (let i = 0; i < buffer.length; i++) {
-        const curByte = buffer.get(i);
+        const curByte = buffer.data[i];
 
-        if (prevByte === 0xff && curByte !== 0xff && (curByte & 0xe0) === 0xe0) {
+        if (isFrameSync(prevByte, curByte)) {
           const frameOffset = position + i - 1;
           const header = await MpegHeader.fromStream(this._stream, frameOffset, true);
           if (header.isValid) return frameOffset;
@@ -344,7 +353,7 @@ export class MpegFile extends File {
    * @returns The file offset of the previous valid frame, or `-1` if not found.
    */
   async previousFrameOffset(position: offset_t): Promise<offset_t> {
-    const bufSize = File.bufferSize();
+    const bufSize = MPEG_SCAN_BLOCK_SIZE;
     let nextByte = -1;
 
     while (position > 0) {
@@ -356,10 +365,9 @@ export class MpegFile extends File {
       if (buffer.isEmpty) return -1;
 
       for (let i = buffer.length - 1; i >= 0; i--) {
-        const curByte = buffer.get(i);
+        const curByte = buffer.data[i];
 
-        if (curByte === 0xff && nextByte !== -1 &&
-          nextByte !== 0xff && (nextByte & 0xe0) === 0xe0) {
+        if (nextByte !== -1 && isFrameSync(curByte, nextByte)) {
           const frameOffset = position + i;
           const header = await MpegHeader.fromStream(this._stream, frameOffset, true);
           if (header.isValid) return frameOffset;
@@ -422,7 +430,7 @@ export class MpegFile extends File {
    */
   private async read(readProperties: boolean, readStyle: ReadStyle): Promise<void> {
     // 1. Find & parse ID3v2
-    await this.findID3v2();
+    await this.findID3v2(readStyle);
 
     // 2. Find & parse ID3v1
     await this.findID3v1();
@@ -449,19 +457,44 @@ export class MpegFile extends File {
    * Scans the beginning of the file for an ID3v2 tag and populates
    * `_id3v2Tag`, `_id3v2Location`, and `_id3v2OriginalSize`.
    */
-  private async findID3v2(): Promise<void> {
+  private async findID3v2(readStyle: ReadStyle): Promise<void> {
     await this.seek(0);
-    const headerData = await this.readBlock(Id3v2Header.size);
-    if (headerData.length < Id3v2Header.size) return;
+    let data = await this.readBlock(Id3v2Header.size);
+    let location = 0;
+    if (!data.startsWith(Id3v2Header.fileIdentifier)) {
+      if (readStyle === ReadStyle.Fast || (await MpegHeader.fromStream(this._stream, 0, true)).isValid) return;
 
-    if (!headerData.startsWith(Id3v2Header.fileIdentifier)) return;
+      let position = 0;
+      let previous = 0;
+      let beforePrevious = 0;
+      location = -1;
+      while (location < 0) {
+        await this.seek(position);
+        const block = await this.readBlock(MPEG_SCAN_BLOCK_SIZE);
+        if (block.isEmpty) return;
+        for (let i = 0; i < block.length; ++i) {
+          const byte = block.data[i];
+          if (isFrameSync(previous, byte) && position + i > 0 &&
+            (await MpegHeader.fromStream(this._stream, position + i - 1, true)).isValid) return;
+          if (beforePrevious === 0x49 && previous === 0x44 && byte === 0x33) {
+            location = position + i - 2;
+            break;
+          }
+          beforePrevious = previous;
+          previous = byte;
+        }
+        position += block.length;
+      }
+      await this.seek(location);
+      data = await this.readBlock(Id3v2Header.size);
+    }
 
-    const header = Id3v2Header.parse(headerData);
+    if (data.length < Id3v2Header.size) return;
+    const header = Id3v2Header.parse(data);
     if (!header) return;
-
-    this._id3v2Location = 0;
+    this._id3v2Location = location;
     this._id3v2OriginalSize = header.completeTagSize;
-    this._id3v2Tag = await Id3v2Tag.readFrom(this._stream, 0);
+    this._id3v2Tag = await Id3v2Tag.readFrom(this._stream, location);
   }
 
   /**

@@ -365,3 +365,22 @@ describe("MPEG", () => {
     });
   });
 });
+
+it("finds audio past a long lead or tail and across raw scan boundaries", async () => {
+  // C++: TestMPEG::testFrameSearchThroughJunk (upstream 8875f397).
+  const frames = new Uint8Array(100 * 417);
+  for (let i = 0; i < frames.length; i += 417) frames.set([0xff,0xfb,0x90,0],i);
+  const base = await MpegFile.open(new ByteVectorStream(frames));
+  const duration = base.audioProperties()!.lengthInMilliseconds;
+  expect(await base.firstFrameOffset()).toBe(0);
+  expect(duration).toBeGreaterThan(0);
+  const prefix = 1024 * 1024 - 1; // Sync bytes straddle adjacent reads.
+  for (const lead of [prefix,0]) {
+    const data = new Uint8Array(prefix+frames.length);
+    data.set(frames,lead);
+    const file = await MpegFile.open(new ByteVectorStream(data));
+    expect(await file.firstFrameOffset()).toBe(lead);
+    expect(await file.lastFrameOffset()).toBe((await base.lastFrameOffset())+lead);
+    expect(file.audioProperties()!.lengthInMilliseconds).toBe(duration);
+  }
+});
