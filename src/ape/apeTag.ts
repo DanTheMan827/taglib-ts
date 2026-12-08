@@ -77,8 +77,19 @@ export class ApeItem {
 
     if (item.type === ApeItemType.Text || item.type === ApeItemType.Locator) {
       const raw = data.mid(offset, valueLength).toString(StringType.UTF8);
-      // Multiple values are separated by null bytes
-      item.values = raw.split("\0");
+      // Bound text fields before splitting a value into many short strings.
+      if (item.type === ApeItemType.Text) {
+        const maxValues = Math.min(50_000, Math.max(1024, Math.floor(valueLength / 32)));
+        const values = raw.split("\0", maxValues + 1);
+        // Native ByteVectorList::split omits a final empty value after a delimiter.
+        if (values.length <= maxValues || values[maxValues] === "" &&
+          values.join("\0").length === raw.length) {
+          if (values[values.length - 1] === "") values.pop();
+          item.values = values;
+        }
+      } else {
+        item.values = raw.split("\0");
+      }
     } else {
       item.binaryData = data.mid(offset, valueLength);
     }

@@ -141,18 +141,23 @@ export class TextIdentificationFrame extends Id3v2Frame {
     }
 
     this._encoding = textEncodingFromByte(data.get(0));
-    const textData = data.mid(1);
+    const ntSize = nullTerminatorSize(this._encoding);
+    let dataLength = data.length - 1;
+    while (dataLength > 0 && data.get(dataLength) === 0) --dataLength;
+    dataLength = Math.ceil(dataLength / ntSize) * ntSize;
+    const maxFields = Math.min(50_000, Math.max(1024, Math.floor(dataLength / 32)));
+    const textData = data.mid(1, dataLength);
 
     if (textData.isEmpty) {
       this._fieldList = [];
       return;
     }
 
-    const ntSize = nullTerminatorSize(this._encoding);
     const fields: string[] = [];
     let offset = 0;
 
     while (offset < textData.length) {
+      if (fields.length >= maxFields) return;
       const nullIdx = findNullTerminator(textData, this._encoding, offset);
       if (nullIdx < 0) {
         fields.push(textData.mid(offset).toString(this._encoding));
