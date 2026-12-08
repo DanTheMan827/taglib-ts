@@ -1266,3 +1266,22 @@ describe("OGG page structure validation", () => {
     expect(headerPageCount).toBeGreaterThanOrEqual(2);
   });
 });
+
+describeIfC("Exact native audio properties after range checking", () => {
+  // C++: ebmlmkinfo.cpp, ebmlmktracks.cpp, wavproperties.cpp, shortenproperties.cpp,
+  // trueaudioproperties.cpp and wavpackproperties.cpp (upstream 8a78c5e5).
+  for (const fileName of ["no-tags.mka", "empty.wav", "2sec-silence.shn", "empty.tta", "click.wv"]) {
+    it(`${fileName}: duration, bitrate, sample rate and channels equal native TagLib`, async () => {
+      const bytes = new Uint8Array(readTestData(fileName));
+      const native = validateWithC(bytes, fileName.slice(fileName.lastIndexOf(".")));
+      const ref = await FileRef.fromByteArray(bytes, fileName);
+      const props = ref.audioProperties();
+      expect(native.valid).toBe(true);
+      expect(props).not.toBeNull();
+      expect(props!.lengthInMilliseconds).toBe(native.durationMs);
+      expect(props!.bitrate).toBe(native.bitrate);
+      expect(props!.sampleRate).toBe(native.sampleRate);
+      expect(props!.channels).toBe(native.channels);
+    });
+  }
+});

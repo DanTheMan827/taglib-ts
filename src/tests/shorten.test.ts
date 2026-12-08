@@ -14,10 +14,8 @@ describe("Shorten", () => {
     const props = f.audioProperties();
     expect(props).not.toBeNull();
     expect(props!.lengthInSeconds).toBe(2);
-    // TS port computes 2001ms due to rounding (88200/44100*1000 = 2000.0, but implementation rounds slightly differently)
-    expect(props!.lengthInMilliseconds).toBeCloseTo(2000, -1);
-    // TS port has slight rounding differences from C++ for bitrate/duration
-    expect(props!.bitrate).toBeCloseTo(1411, -1);
+    expect(props!.lengthInMilliseconds).toBe(2000);
+    expect(props!.bitrate).toBe(1411);
     expect(props!.channels).toBe(2);
     expect(props!.sampleRate).toBe(44100);
     expect(props!.shortenVersion).toBe(2);

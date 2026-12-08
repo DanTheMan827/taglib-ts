@@ -1235,8 +1235,9 @@ export class MatroskaFile extends File {
       }
     }
 
-    if (duration > 0) {
-      this._properties.setLengthInMilliseconds(Math.round((duration * timestampScale) / 1000000));
+    const length = (duration * timestampScale) / 1000000;
+    if (length >= 0 && length + 0.5 <= 0x7fffffff) {
+      this._properties.setLengthInMilliseconds(Math.trunc(length));
     }
     this._properties.setTitle(this._segmentTitle);
   }
@@ -1253,78 +1254,58 @@ export class MatroskaFile extends File {
     const dataOffset = tracksEl.offset + tracksEl.headSize;
     const children = await readChildElements(this._stream, dataOffset, tracksEl.dataSize);
 
-    let foundAudioTrack = false;
-
     for (const child of children ?? []) {
-      if (child.id === EbmlId.TrackEntry) {
-        await this.parseTrackEntry(child, foundAudioTrack);
-        if (!foundAudioTrack && this._properties!.codecName) {
-          foundAudioTrack = true;
-        }
+      if (child.id === EbmlId.TrackEntry && await this.parseTrackEntry(child)) {
+        return;
       }
     }
   }
 
   /**
-   * Parse a single TrackEntry element and extract audio codec information.
+   * Extract audio properties from an eligible TrackEntry and apply them together.
    * @param trackEntryEl - The TrackEntry EBML element to parse.
-   * @param audioAlreadyFound - Whether an audio track has already been processed.
+   * @returns Whether this entry supplied a complete, representable audio description.
    */
-  private async parseTrackEntry(trackEntryEl: EbmlElement, audioAlreadyFound: boolean): Promise<void> {
+  private async parseTrackEntry(trackEntryEl: EbmlElement): Promise<boolean> {
     const dataOffset = trackEntryEl.offset + trackEntryEl.headSize;
     const children = await readChildElements(this._stream, dataOffset, trackEntryEl.dataSize);
 
-    let trackType = 0;
     let codecId = "";
+    let frequency = 0;
+    let channels = 0;
+    let bitDepth = 0;
 
     for (const child of children ?? []) {
-      switch (child.id) {
-        case EbmlId.TrackType:
-          trackType = await readUintValue(this._stream, child);
-          break;
-        case EbmlId.CodecID:
-          codecId = await readStringValue(this._stream, child);
-          break;
+      if (child.id === EbmlId.CodecID) {
+        codecId = await readStringValue(this._stream, child);
+      } else if (child.id === EbmlId.Audio) {
+        const fields = await readChildElements(
+          this._stream, child.offset + child.headSize, child.dataSize,
+        );
+        for (const field of fields ?? []) {
+          switch (field.id) {
+            case EbmlId.SamplingFrequency:
+              frequency = await readFloatValue(this._stream, field);
+              break;
+            case EbmlId.Channels:
+              channels = await readUintValue(this._stream, field);
+              break;
+            case EbmlId.BitDepth:
+              bitDepth = await readUintValue(this._stream, field);
+              break;
+          }
+        }
       }
     }
 
-    // Only set audio properties from the first audio track (trackType === 2)
-    if (trackType === 2 && !audioAlreadyFound) {
+    if ((bitDepth || channels) && frequency >= 0 && frequency + 0.5 <= 0x7fffffff &&
+      bitDepth <= 0x7fffffff && channels <= 0x7fffffff) {
+      this._properties!.setSampleRate(Math.trunc(frequency));
+      this._properties!.setChannels(channels);
+      this._properties!.setBitsPerSample(bitDepth);
       this._properties!.setCodecName(codecId);
-
-      // Parse Audio sub-element
-      for (const child of children ?? []) {
-        if (child.id === EbmlId.Audio) {
-          await this.parseAudioElement(child);
-          break;
-        }
-      }
+      return true;
     }
-  }
-
-  /**
-   * Parse the Audio sub-element of a TrackEntry and populate sample rate,
-   * channel count, and bit depth on the audio properties.
-   * @param audioEl - The Audio EBML element to parse.
-   */
-  private async parseAudioElement(audioEl: EbmlElement): Promise<void> {
-    const dataOffset = audioEl.offset + audioEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, audioEl.dataSize);
-
-    for (const child of children ?? []) {
-      switch (child.id) {
-        case EbmlId.SamplingFrequency: {
-          const freq = await readFloatValue(this._stream, child);
-          this._properties!.setSampleRate(Math.round(freq));
-          break;
-        }
-        case EbmlId.Channels:
-          this._properties!.setChannels(await readUintValue(this._stream, child));
-          break;
-        case EbmlId.BitDepth:
-          this._properties!.setBitsPerSample(await readUintValue(this._stream, child));
-          break;
-      }
-    }
+    return false;
   }
 }
