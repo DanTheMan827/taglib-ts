@@ -1,6 +1,7 @@
 /** @packageDocumentation ID3v2 attached picture frame (APIC). Stores embedded album art and other images. */
 
 import { ByteVector, StringType } from "../../../byteVector.js";
+import { pictureTypeFromUInt, textEncodingFromByte } from "../../../toolkit/fileEnums.js";
 import {
   Id3v2Frame,
   Id3v2FrameHeader,
@@ -149,7 +150,7 @@ export class AttachedPictureFrame extends Id3v2Frame {
   protected parseFields(data: ByteVector, version: number): void {
     if (data.length < 1) return;
 
-    this._encoding = data.get(0) as StringType;
+    this._encoding = textEncodingFromByte(data.get(0));
     let offset = 1;
 
     if (version < 3) {
@@ -165,7 +166,7 @@ export class AttachedPictureFrame extends Id3v2Frame {
     }
 
     if (offset >= data.length) return;
-    this._pictureType = data.get(offset) as PictureType;
+    this._pictureType = pictureTypeFromUInt(data.get(offset)) as PictureType;
     offset += 1;
 
     // Null-terminated description in the frame's encoding

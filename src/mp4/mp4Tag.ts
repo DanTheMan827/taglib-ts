@@ -453,15 +453,18 @@ function parseData2(
 
     const name = data.mid(pos + 4, 4).toString(StringType.Latin1);
     const flags = data.toUInt(pos + 8);
+    const type = flags <= AtomDataType.TypeUndefined
+      ? flags as AtomDataType
+      : AtomDataType.TypeUndefined;
 
     if (freeForm && i < 2) {
       if (i === 0 && name !== "mean") return result;
       if (i === 1 && name !== "name") return result;
-      result.push({ type: flags as AtomDataType, data: data.mid(pos + 12, length - 12) });
+      result.push({ type, data: data.mid(pos + 12, length - 12) });
     } else {
       if (name !== "data") return result;
       if (expectedFlags === -1 || flags === expectedFlags) {
-        result.push({ type: flags as AtomDataType, data: data.mid(pos + 16, length - 16) });
+        result.push({ type, data: data.mid(pos + 16, length - 16) });
       }
     }
     pos += length;
