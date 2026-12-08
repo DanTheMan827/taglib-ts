@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { ByteVector } from "../byteVector.js";
+import { Mp4Atoms } from "../mp4/mp4Atoms.js";
+import { renderAtom, updateParentSizes } from "../mp4/mp4AtomHelpers.js";
 import { describe, expect, it } from "vitest";
 import { Mp4CoverArtFormat, Mp4Item } from "../mp4/mp4Tag.js";
 import { Mp4File } from "../mp4/mp4File.js";
@@ -641,6 +644,54 @@ describe("MP4", () => {
     }
 
     expect(await countMdat()).toBe(baseCount);
+  });
+
+  it.each([
+    [false, "e0c1f7a42bfc6bcc669b80b2a2385fab7d046fef5214c99a039a223ca2e7cf97", "7e12f722d98eb3447f81954c21b2fed9e7449d0c83134ee711adc15deb398fa6"],
+    [true, "ef4ae604c2a33002c1e5b754613d276fe6c4fccce280f0302789f84802ae1e43", "940a11f8ec27f44c6558df3a6a9c0a0b1ae7253ad039bb03bed2d88fc86b6a3b"],
+  ] as const)("preserves a shared QuickTime tref on add and remove (before media: %s)", async (beforeMedia, added, removed) => {
+    // C++: test_mp4.cpp – TestMP4::testQTChapterListSharedTref
+    const stream = openMutableMp4Stream("no-tags.m4a");
+    const moov = (await Mp4Atoms.create(stream)).find("moov")!;
+    const trak = moov.find("trak")!;
+    const where = beforeMedia ? trak.find("mdia")!.offset : trak.offset + trak.length;
+    const timecode = renderAtom("tref", renderAtom("tmcd", ByteVector.fromUInt(3)));
+    await stream.insert(timecode, where);
+    await updateParentSizes(stream, [moov, trak], timecode.length);
+
+    const refs = async (): Promise<string[][]> => {
+      const track = (await Mp4Atoms.create(stream)).find("moov", "trak")!;
+      const result = [];
+      for (const tref of track.findAll("tref")) {
+        const types = [];
+        for (let offset = tref.offset + tref.headerSize; offset + 8 <= tref.offset + tref.length;) {
+          await stream.seek(offset);
+          const header = await stream.readBlock(8);
+          const length = header.toUInt();
+          expect(length).toBeGreaterThanOrEqual(8);
+          types.push(new TextDecoder().decode(header.data.subarray(4)));
+          offset += length;
+        }
+        result.push(types);
+      }
+      return result;
+    };
+
+    expect(await refs()).toEqual([["tmcd"]]);
+    const file = await Mp4File.open(stream);
+    const chapters = [{ title: "Chapter 1", startTime: 0 }, { title: "Chapter 2", startTime: 10000 }];
+    file.setQtChapters(chapters);
+    expect(await file.save()).toBe(true);
+    expect(await refs()).toEqual([["tmcd", "chap"]]);
+    expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(added);
+
+    const reopened = await Mp4File.open(stream);
+    expect(await reopened.qtChapters()).toEqual(chapters);
+    reopened.setQtChapters([]);
+    expect(await reopened.save()).toBe(true);
+    expect(await refs()).toEqual([["tmcd"]]);
+    expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(removed);
+    expect(await (await Mp4File.open(stream)).qtChapters()).toEqual([]);
   });
 
   it("testQTChapterListSharedMdatPreservesAudio", async () => {
