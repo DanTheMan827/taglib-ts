@@ -814,9 +814,9 @@ export class QtChapters extends Mp4ChapterHolder {
    * @param stream - The MP4 file stream.
    * @returns The chapter list (start times in ms).
    */
-  override async getChapters(stream: IOStream): Promise<Mp4Chapter[]> {
+  override async getChapters(stream: IOStream, parsedAtoms?: Mp4Atoms): Promise<Mp4Chapter[]> {
     if (!this._loaded) {
-      await this.read(stream);
+      await this.read(stream, parsedAtoms);
       this._loaded = true;
       this._modified = false;
     }
@@ -829,11 +829,11 @@ export class QtChapters extends Mp4ChapterHolder {
    * @param stream - The MP4 file stream.
    * @returns `true` if a chapter track was found and parsed.
    */
-  override async read(stream: IOStream): Promise<boolean> {
+  override async read(stream: IOStream, parsedAtoms?: Mp4Atoms): Promise<boolean> {
     this._modified = false;
     this._chapters = [];
 
-    const atoms = await parseAtoms(stream);
+    const atoms = parsedAtoms ?? await parseAtoms(stream);
     const audio = await findAudioTrack(stream, atoms);
     if (!audio.trak) return false;
 

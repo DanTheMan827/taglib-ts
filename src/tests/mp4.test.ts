@@ -42,6 +42,18 @@ async function openMutableMp4File(filename: string): Promise<{ file: Mp4File; st
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("uses fresh atoms to read the other chapter list after a save", async () => {
+    // C++: test_mp4.cpp – TestMP4::testReadingChaptersAfterSave
+    const { file, stream } = await openMutableMp4File("has-tags.m4a");
+    const nero = [{ title: "Nero 1", startTime: 0 }, { title: "Nero 2", startTime: 10000 }];
+    file.setNeroChapters(nero);
+    expect(await file.save()).toBe(true);
+    const reopened = await Mp4File.open(stream);
+    reopened.setQtChapters([{ title: "QT 1", startTime: 0 }, { title: "QT 2", startTime: 20000 }]);
+    expect(await reopened.save()).toBe(true);
+    expect(await reopened.neroChapters()).toEqual(nero);
+  });
+
   it("testPropertiesAC3", async () => {
     // C++: test_mp4.cpp – TestMP4::testPropertiesAC3
     const props = (await openMp4File("ac3.m4a")).audioProperties()!;

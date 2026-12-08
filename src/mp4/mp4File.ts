@@ -18,6 +18,8 @@ import type { Mp4Chapter } from "./mp4Chapter.js";
 
 export class Mp4File extends File {
   private _atoms: Mp4Atoms | null = null;
+  /** Saves can move atoms, so chapter readers must not use the initial tree afterward. */
+  private _atomsStale = false;
   private _tag: Mp4Tag | null = null;
   private _properties: Mp4Properties | null = null;
   /** @internal Lazily-created Nero chapter holder. */
@@ -55,6 +57,7 @@ export class Mp4File extends File {
     if (this.readOnly) return false;
     if (!this.isValid) return false;
 
+    this._atomsStale = true;
     const tagOk = (await this._tag?.save()) ?? false;
     const neroOk = this._neroChapters
       ? await this._neroChapters.saveIfModified(this._stream)
@@ -94,7 +97,7 @@ export class Mp4File extends File {
     if (!this._neroChapters) {
       this._neroChapters = new NeroChapters();
     }
-    return await this._neroChapters.getChapters(this._stream);
+    return await this._neroChapters.getChapters(this._stream, this._atomsStale ? undefined : this._atoms ?? undefined);
   }
 
   /**
@@ -124,7 +127,7 @@ export class Mp4File extends File {
     if (!this._qtChapters) {
       this._qtChapters = new QtChapters();
     }
-    return await this._qtChapters.getChapters(this._stream);
+    return await this._qtChapters.getChapters(this._stream, this._atomsStale ? undefined : this._atoms ?? undefined);
   }
 
   /**
