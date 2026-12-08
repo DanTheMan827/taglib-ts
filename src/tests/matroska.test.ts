@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { describe, expect, it } from "vitest";
@@ -368,6 +369,10 @@ describe("Matroska", () => {
       const f2 = await MatroskaFile.open(new ByteVectorStream(data), true, ReadStyle.Accurate);
       expect(f2.isValid).toBe(true);
       expect(f2.tag()!.title).toBe(text);
+      // Whole-file digest from native 2185b47d using the same four saves on the same open file.
+      expect(createHash("sha256").update(data.data).digest("hex")).toBe(
+        "a631f40242bbb795f261cf43034b9652b3a7b38d9573bc86bfc43e7605e84035",
+      );
     });
   });
 
