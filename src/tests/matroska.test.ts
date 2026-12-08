@@ -46,6 +46,36 @@ describe("Matroska", () => {
     expect(await readElement(stream)).toMatchObject({ id: EbmlId.Title, dataSize: 6 });
   });
 
+  it("reads and tags a segment with unknown-sized Segment and Cluster elements", async () => {
+    // C++: test_matroska.cpp – TestMatroska::testUnknownSizeSegment
+    const bytes = new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "no-tags.mka")));
+    expect(bytes.length).toBe(12390);
+    bytes.fill(0xff, 0x2d, 0x34);
+    bytes.set([0x7f, 0xff], 0x1482);
+    const stream = new ByteVectorStream(bytes);
+    const file = await MatroskaFile.open(stream, true, ReadStyle.Accurate);
+    expect(file.isValid).toBe(true);
+    const props = file.audioProperties();
+    expect(props).toBeDefined();
+    expect(props!.lengthInMilliseconds).toBe(444);
+    expect(props!.bitrate).toBe(223);
+    expect(props!.channels).toBe(2);
+    expect(props!.sampleRate).toBe(44100);
+    expect(props!.docType).toBe("matroska");
+    expect(props!.docTypeVersion).toBe(4);
+    expect(props!.codecName).toBe("A_MPEG/L3");
+    expect(props!.title).toBe("");
+    expect(file.tag()!.isEmpty).toBe(true);
+    expect(file.tag()!.attachedFiles).toHaveLength(0);
+    file.tag()!.title = "Unknown size";
+    expect(await file.save()).toBe(true);
+    const expectedNativeDigest = "bb57414fa4548e5ce3c7b8fd09a6e886fd9fb5b62dd44b80c0eddff4457428d9";
+    expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(expectedNativeDigest);
+    const reopened = await MatroskaFile.open(new ByteVectorStream(stream.data()), true, ReadStyle.Accurate);
+    expect(reopened.isValid).toBe(true);
+    expect(reopened.tag()?.title).toBe("Unknown size");
+  });
+
   describe("Properties", () => {
     it("reads tracks and duration without the optional SeekHead", async () => {
     // TypeScript-only test

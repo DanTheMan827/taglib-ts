@@ -121,30 +121,33 @@ export async function readElementId(stream: IOStream): Promise<[number, number]>
 
 /**
  * Read a VINT (variable-length integer) from a stream.
- * Returns [sizeLength, value] or [0, 0] on failure.
+ * Returns [sizeLength, value, unknownSize] or [0, 0, false] on failure.
  * The VINT marker bit is masked off to get the actual data value.
  */
-export async function readVint(stream: IOStream): Promise<[number, number]> {
+export async function readVint(stream: IOStream): Promise<[number, number, boolean]> {
   const firstByteVec = await stream.readBlock(1);
-  if (firstByteVec.length !== 1) return [0, 0];
+  if (firstByteVec.length !== 1) return [0, 0, false];
 
   const firstByte = firstByteVec.get(0);
   const numBytes = vintSizeLength(firstByte, 8);
-  if (!numBytes) return [0, 0];
+  if (!numBytes) return [0, 0, false];
 
   // Mask off the VINT marker bit
   const mask = (1 << (8 - numBytes)) - 1;
   let value = firstByte & mask;
+  let unknownSize = value === mask;
 
   if (numBytes > 1) {
     const rest = await stream.readBlock(numBytes - 1);
-    if (rest.length !== numBytes - 1) return [0, 0];
+    if (rest.length !== numBytes - 1) return [0, 0, false];
     for (let i = 0; i < rest.length; i++) {
-      value = value * 256 + rest.get(i);
+      const byte = rest.get(i);
+      value = value * 256 + byte;
+      unknownSize = unknownSize && byte === 0xff;
     }
   }
 
-  return [numBytes, value];
+  return [numBytes, value, unknownSize];
 }
 
 /** An EBML element header parsed from a stream. */
@@ -170,8 +173,10 @@ export async function readElement(stream: IOStream, maxOffset?: number): Promise
   const [id, idLen] = await readElementId(stream);
   if (!id) return null;
 
-  const [sizeLen, dataSize] = await readVint(stream);
-  if (!sizeLen || !Number.isSafeInteger(dataSize) || dataSize > endOffset - (offset + idLen + sizeLen)) {
+  const [sizeLen, rawSize, unknownSize] = await readVint(stream);
+  const remaining = endOffset - (offset + idLen + sizeLen);
+  const dataSize = unknownSize ? remaining : rawSize;
+  if (!sizeLen || remaining < 0 || !Number.isSafeInteger(dataSize) || dataSize > remaining) {
     return null;
   }
 
