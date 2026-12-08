@@ -403,3 +403,13 @@ it("decodes Base64 wrapped with ASCII space, tab, CR and LF", () => {
   expect(ByteVector.fromBase64(ByteVector.fromString(" S G\tV s\r\nb G 8 = \n")).toString()).toBe("Hello");
   expect(ByteVector.fromBase64(ByteVector.fromString("SGVs\u00a0bG8=")).isEmpty).toBe(true);
 });
+
+it("matches the requested span of an ordinary ByteVector pattern", () => {
+  // C++: ByteVector::containsAt and endsWith in tbytevector.cpp (upstream 58499cb1).
+  const bytes = ByteVector.fromString("abcdef");
+  const pattern = ByteVector.fromString("xxbcdyy");
+  expect(bytes.containsAt(pattern,1,2,5)).toBe(true);
+  expect(bytes.containsAt(pattern,2,2,5)).toBe(false);
+  expect(bytes.endsWith(ByteVector.fromString("def"))).toBe(true);
+  expect(bytes.endsWith(ByteVector.fromString("abcdefg"))).toBe(false);
+});

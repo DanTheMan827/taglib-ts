@@ -233,19 +233,13 @@ export class ByteVector {
     patternOffset: number = 0,
     patternLength?: number,
   ): boolean {
-    if (pattern._data.length === 0 || this._data.length === 0) {
-      return false;
-    }
-    const pLen =
-      patternLength !== undefined
-        ? Math.min(patternLength, pattern._data.length - patternOffset)
-        : pattern._data.length - patternOffset;
-    if (pLen <= 0) {
-      return false;
-    }
-    if (offset + pLen > this._data.length) {
-      return false;
-    }
+    const end = Math.min(patternLength ?? pattern._data.length, pattern._data.length);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > this._data.length ||
+      !Number.isSafeInteger(patternOffset) || patternOffset < 0 || patternOffset >= end ||
+      !Number.isSafeInteger(end)) return false;
+
+    const pLen = end - patternOffset;
+    if (pLen > this._data.length - offset) return false;
     for (let i = 0; i < pLen; i++) {
       if (this._data[offset + i] !== pattern._data[patternOffset + i]) {
         return false;
@@ -265,7 +259,8 @@ export class ByteVector {
     if (pattern._data.length === 0 || this._data.length === 0) {
       return false;
     }
-    return this.containsAt(pattern, this._data.length - pattern._data.length);
+    return pattern._data.length <= this._data.length &&
+      this.containsAt(pattern, this._data.length - pattern._data.length);
   }
 
   /**
