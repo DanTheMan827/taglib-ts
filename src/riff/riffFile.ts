@@ -277,6 +277,10 @@ export abstract class RiffFile extends File {
     const fileLen = await this.fileLength();
 
     while (pos + 8 <= fileLen) {
+      if (this._chunks.length >= 50_000) {
+        this._valid = false;
+        return;
+      }
       await this.seek(pos);
       const chunkHeader = await this.readBlock(8);
       if (chunkHeader.length < 8) break;
