@@ -719,8 +719,13 @@ export class FlacFile extends File {
     this._flacStart = nextBlockOffset;
 
     let xiphCommentData: ByteVector | null = null;
+    let blockCount = 0;
 
     while (true) {
+      if (blockCount++ >= 50_000) {
+        this._valid = false;
+        return;
+      }
       await this.seek(nextBlockOffset);
       const header = await this.readBlock(4);
       if (header.length < 4) {
