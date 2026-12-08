@@ -423,6 +423,7 @@ export class MatroskaFile extends File {
     if (this._attachmentsEl) existingEls.push({ el: this._attachmentsEl, data: newAttachmentsData, id: EbmlId.Attachments, allocatedSize: this._attachmentsAllocatedSize });
     if (this._chaptersEl) existingEls.push({ el: this._chaptersEl, data: newChaptersData, id: EbmlId.Chapters, allocatedSize: this._chaptersAllocatedSize });
 
+    const relocated: Array<{ data: ByteVector; id: number }> = [];
     for (const { el, data, id, allocatedSize } of existingEls) {
       const fileLength = await this._stream.length();
       // An element is "at end" when its allocated space reaches EOF.
@@ -479,7 +480,7 @@ export class MatroskaFile extends File {
         // Non-trailing element grows: void old slot, append new at end
         await this._stream.seek(el.offset, Position.Beginning);
         await this._stream.writeBlock(this.renderTaglibCompatVoidElement(oldTotalSize));
-        await this.appendAtEndOfSegment(data, id);
+        relocated.push({ data, id });
       }
     }
 
@@ -493,6 +494,11 @@ export class MatroskaFile extends File {
     }
     if (!processedIds.has(EbmlId.Tags) && newTagsData && newTagsData.length > 0) {
       await this.appendAtEndOfSegment(newTagsData, EbmlId.Tags);
+    }
+
+    // Append moved elements after new elements; append records each final seek offset.
+    for (const { data, id } of relocated) {
+      await this.appendAtEndOfSegment(data, id);
     }
 
     await this.refreshSegmentSize();
@@ -574,13 +580,15 @@ export class MatroskaFile extends File {
    * SeekHead as padding buffer.  If the new SeekHead would exceed the available
    * space, the write is silently skipped.
    * @param entries - Map of element IDs to their segment-relative offsets.
+   * @param preserveOrder - Keep existing entries in order when updating in place.
    */
-  private async writeSeekHeadFromMap(entries: Map<number, number>): Promise<void> {
+  private async writeSeekHeadFromMap(entries: Map<number, number>, preserveOrder = false): Promise<void> {
     if (!this._seekHeadEl) return;
 
-    const sortedEntries = [...entries.entries()].sort((a, b) => a[1] - b[1]);
+    const orderedEntries = [...entries.entries()];
+    if (!preserveOrder) orderedEntries.sort((a, b) => a[1] - b[1]);
 
-    const seekElements = sortedEntries.map(([id, pos]) => renderEbmlElement(
+    const seekElements = orderedEntries.map(([id, pos]) => renderEbmlElement(
       EbmlId.Seek,
       combineByteVectors([
         renderEbmlElement(EbmlId.SeekID, encodeId(id)),
@@ -670,7 +678,7 @@ export class MatroskaFile extends File {
       entries.delete(elementId);
     }
 
-    await this.writeSeekHeadFromMap(entries);
+    await this.writeSeekHeadFromMap(entries, true);
   }
 
   /** Update the segment size after its content and relative seek positions are finalized. */

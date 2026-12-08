@@ -1321,3 +1321,43 @@ describe("Matroska element size widths", () => {
     expect(reopened.audioProperties()!.lengthInMilliseconds).toBe(444);
   });
 });
+
+describe("Matroska AvoidInsert placement", () => {
+  it("places new attachments and moved tags contiguously without shifting the cluster", async () => {
+    // C++: TestMatroska::testSaveTypesMoveAndAdd in test_matroska.cpp (upstream 1ae164e3).
+    const stream = new ByteVectorStream(readTestDataBV("tags-before-cues.mkv"));
+    const visit = async () => {
+      const end = await stream.length();
+      await stream.seek(0);
+      const header = (await readElement(stream, end))!;
+      await stream.seek(header.offset + header.headSize + header.dataSize);
+      const segment = (await readElement(stream, end))!;
+      expect(segment.id).toBe(EbmlId.Segment);
+      const segmentEnd = segment.offset + segment.headSize + segment.dataSize;
+      const children = await readChildElements(stream, segment.offset + segment.headSize, segment.dataSize);
+      expect(children).not.toBeNull();
+      const last = children![children!.length - 1];
+      expect(last.offset + last.headSize + last.dataSize).toBe(segmentEnd);
+      return { children: children!, segmentEnd, end };
+    };
+    const before = await visit();
+    const origCluster = before.children.find(el => el.id === EbmlId.Cluster)!.offset;
+    const file = await MatroskaFile.open(stream);
+    expect(file.isValid).toBe(true);
+    file.tag()!.title = "x".repeat(1000);
+    file.tag()!.attachedFiles.push({
+      description: "", fileName: "cover.jpg", mediaType: "image/jpeg",
+      data: new ByteVector(new Uint8Array(4096).fill(0x61)), uid: 1,
+    });
+    expect(await file.save(MatroskaWriteStyle.AvoidInsert)).toBe(true);
+    const after = await visit();
+    expect(after.segmentEnd).toBe(after.end);
+    expect(after.children.find(el => el.id === EbmlId.Cluster)!.offset).toBe(origCluster);
+    expect(after.children.slice(-2).map(el => el.id)).toEqual([EbmlId.Attachments, EbmlId.Tags]);
+    const reopened = await MatroskaFile.open(stream, true, ReadStyle.Accurate);
+    expect(reopened.isValid).toBe(true);
+    expect(reopened.tag()!.title).toBe("x".repeat(1000));
+    expect(reopened.tag()!.attachedFiles[0].fileName).toBe("cover.jpg");
+    expect(reopened.tag()!.attachedFiles[0].data.data).toEqual(new Uint8Array(4096).fill(0x61));
+  });
+});
