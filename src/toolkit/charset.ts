@@ -85,6 +85,8 @@ export enum CodePage {
   Windows1257 = 1257,
   /** Windows-1258 Vietnamese. */
   Windows1258 = 1258,
+  /** Mac OS Roman, the default encoding of native AIFF text. */
+  MacRoman = 10000,
   /** US-ASCII. */
   ASCII = 20127,
   /** IBM273 EBCDIC Germany. */

@@ -87,6 +87,7 @@ export { OggPageHeader } from "./ogg/oggPageHeader.js";
 export { WavFile, WavTagTypes } from "./riff/wav/wavFile.js";
 export { WavProperties } from "./riff/wav/wavProperties.js";
 export { AiffFile } from "./riff/aiff/aiffFile.js";
+export { AiffNativeTag } from "./riff/aiff/aiffNativeTag.js";
 export { AiffProperties } from "./riff/aiff/aiffProperties.js";
 
 // MPC

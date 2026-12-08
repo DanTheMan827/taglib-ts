@@ -1,3 +1,5 @@
+import { AiffNativeTag } from "../riff/aiff/aiffNativeTag.js";
+import { AiffFile } from "../riff/aiff/aiffFile.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { FileRef } from "../fileRef.js";
@@ -550,4 +552,59 @@ it("repairs an overstated final WAV audio size before appending tags", async () 
   expect(reopened.infoTag.title).toBe("INFO Title");
   expect(reopened.audioProperties()!.lengthInMilliseconds).toBe(length);
   expect(stream.data().toUInt(40,false)).toBe(actualSize);
+});
+
+describe("Native AIFF text", () => {
+  it("reads the first native chunks and keeps the ID3v2 and native tag APIs separate", async () => {
+    // C++: TestAIFF::testNativeFields (upstream ba4eba9d).
+    const stream = new ByteVectorStream(readTestDataBV("empty.aiff"));
+    const initial = await AiffFile.open(stream);
+    await initial.setChunkData("NAME",new ByteVector(Uint8Array.of(67,97,102,0x8e)),false);
+    await initial.setChunkData("NAME",ByteVector.fromString("duplicate"),false);
+    await initial.setChunkData("AUTH",ByteVector.fromString("Author"),false);
+    await initial.setChunkData("(c) ",ByteVector.fromString("Copyright"),false);
+    await initial.setChunkData("ANNO",ByteVector.fromString("Annotation"),false);
+    const file = await AiffFile.open(stream);
+    expect(file.hasNativeTag).toBe(true);
+    expect(file.nativeTag.title).toBe("Café");
+    expect(file.nativeTag.artist).toBe("Author");
+    expect(file.nativeTag.comment).toBe("Annotation");
+    expect(file.nativeTag.properties().get("COPYRIGHT")).toEqual(["Copyright"]);
+    expect(file.tag()?.title).toBe("");
+  });
+
+  it("writes Mac Roman and allows an explicit UTF-8 code page", async () => {
+    // C++: TestAIFF::testSaveNativeFields, testNativeMacRomanWrite, testNativeCodePageOverride.
+    const stream = new ByteVectorStream(readTestDataBV("empty.aiff"));
+    const file = await AiffFile.open(stream);
+    file.nativeTag.title = "Café";
+    file.nativeTag.artist = "Author";
+    file.nativeTag.comment = "Remark";
+    file.nativeTag.setFieldText("(c) ","Rights");
+    expect(await file.save()).toBe(true);
+    const reopened = await AiffFile.open(stream);
+    const indices = Array.from({length:reopened.chunkCount},(_,i)=>i);
+    const name = indices.find(i=>reopened.chunkName(i)==="NAME")!;
+    expect((await reopened.chunkData(name)).data).toEqual(Uint8Array.of(67,97,102,0x8e));
+    expect(reopened.nativeTag.title).toBe("Café");
+    expect(reopened.nativeTag.properties().get("COPYRIGHT")).toEqual(["Rights"]);
+    reopened.nativeTag.removeField("NAME");
+    reopened.nativeTag.removeField("AUTH");
+    reopened.nativeTag.removeField("ANNO");
+    reopened.nativeTag.removeField("(c) ");
+    expect(await reopened.save()).toBe(true);
+    expect((await AiffFile.open(stream)).hasNativeTag).toBe(false);
+    const previous = AiffNativeTag.assumedCodePage();
+    try {
+      AiffNativeTag.setAssumedCodePage(65001);
+      AiffNativeTag.setAssumedCodePage(65534);
+      expect(AiffNativeTag.assumedCodePage()).toBe(65001);
+      const converted = await AiffFile.open(stream);
+      converted.nativeTag.title = "日本語";
+      expect(await converted.save()).toBe(true);
+      expect((await AiffFile.open(stream)).nativeTag.title).toBe("日本語");
+    } finally {
+      AiffNativeTag.setAssumedCodePage(previous);
+    }
+  });
 });
