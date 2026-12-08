@@ -183,7 +183,7 @@ async function parseAttributes(file: AsfFile, size: bigint, kind: number): Promi
       file.setFileInvalid();
       return;
     }
-    file._tag!.addAttribute(name, attribute);
+    if (name !== "") file._tag!.addAttribute(name, attribute);
   }
 }
 

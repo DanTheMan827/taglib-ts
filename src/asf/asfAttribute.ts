@@ -196,6 +196,7 @@ export class AsfAttribute {
     if (endOffset !== undefined && endOffset - await file.tell() < (kind === 0 ? 6 : 12)) return null;
 
     let size: number;
+    let dataType: number;
     let nameLength: number;
     let name: string;
 
@@ -206,7 +207,7 @@ export class AsfAttribute {
       nameLength = (await readWORD(file)).value;
       if (endOffset !== undefined && nameLength + 4 > endOffset - await file.tell()) return null;
       name = await readString(file, nameLength);
-      this._type = (await readWORD(file)).value as AsfAttributeType;
+      dataType = (await readWORD(file)).value;
       size = (await readWORD(file)).value;
     } else {
       // Metadata or metadata library
@@ -216,7 +217,7 @@ export class AsfAttribute {
       }
       this._stream = (await readWORD(file)).value;
       nameLength = (await readWORD(file)).value;
-      this._type = (await readWORD(file)).value as AsfAttributeType;
+      dataType = (await readWORD(file)).value;
       size = (await readDWORD(file)).value;
       if (endOffset !== undefined && nameLength > endOffset - await file.tell()) return null;
       name = await readString(file, nameLength);
@@ -224,14 +225,14 @@ export class AsfAttribute {
 
     if (endOffset !== undefined) {
       let readSize = size;
-      if (this._type === AsfAttributeType.WordType) readSize = 2;
-      else if (this._type === AsfAttributeType.BoolType) readSize = kind === 0 ? 4 : 2;
-      else if (this._type === AsfAttributeType.DWordType) readSize = 4;
-      else if (this._type === AsfAttributeType.QWordType) readSize = 8;
+      if (dataType === AsfAttributeType.WordType) readSize = 2;
+      else if (dataType === AsfAttributeType.BoolType) readSize = kind === 0 ? 4 : 2;
+      else if (dataType === AsfAttributeType.DWordType) readSize = 4;
+      else if (dataType === AsfAttributeType.QWordType) readSize = 8;
       if (Math.max(size, readSize) > endOffset - await file.tell()) return null;
     }
 
-    switch (this._type) {
+    switch (dataType) {
       case AsfAttributeType.WordType:
         this._numericValue = BigInt((await readWORD(file)).value);
         break;
@@ -260,9 +261,13 @@ export class AsfAttribute {
       case AsfAttributeType.GuidType:
         this._byteVectorValue = await file.readBlock(size);
         break;
-    }
 
-    if (this._type === AsfAttributeType.BytesType && name === "WM/Picture") {
+      default:
+        return "";
+    }
+    this._type = dataType;
+
+    if (dataType === AsfAttributeType.BytesType && name === "WM/Picture") {
       this._pictureValue = AsfPicture.create();
       this._pictureValue.parse(this._byteVectorValue);
       if (this._pictureValue.isValid) {
