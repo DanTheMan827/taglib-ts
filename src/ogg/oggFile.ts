@@ -396,6 +396,58 @@ export abstract class OggFile extends File {
   }
 
   /**
+   * Stream the leading packets of the selected serial without caching audio pages.
+   * Stop before reading any fragment that would exceed the packet size limit.
+   */
+  protected async *boundedPackets(maxSize: number): AsyncGenerator<ByteVector> {
+    const length = await this.fileLength();
+    let offset = 0;
+    let serial = this._selectedSerial;
+    let parts: Uint8Array[] = [];
+    let packetSize = 0;
+    let continued = false;
+    while (offset < length) {
+      const page = await OggPageHeader.parse(this._stream, offset);
+      if (!page?.isValid || page.totalSize > length - offset) return;
+      const pageStart = offset;
+      offset += page.totalSize;
+      serial ??= page.serialNumber;
+      if (page.serialNumber !== serial) continue;
+
+      let position = pageStart + page.headerSize;
+      const sizes = page.packetSizes;
+      for (let i = 0; i < sizes.length; i++) {
+        if (!(i === 0 && page.isContinuation && continued)) {
+          parts = [];
+          packetSize = 0;
+        }
+        const size = sizes[i];
+        if (size > maxSize - packetSize) return;
+        if (size) {
+          await this._stream.seek(position);
+          const fragment = await this._stream.readBlock(size);
+          if (fragment.length !== size) return;
+          parts.push(fragment.data);
+          packetSize += size;
+        }
+        position += size;
+        continued = i === sizes.length - 1 && page.segmentTable[page.segmentTable.length - 1] === 255;
+        if (!continued) {
+          const data = new Uint8Array(packetSize);
+          let written = 0;
+          for (const piece of parts) {
+            data.set(piece, written);
+            written += piece.length;
+          }
+          yield new ByteVector(data, false);
+          parts = [];
+          packetSize = 0;
+        }
+      }
+    }
+  }
+
+  /**
    * Mark a packet as dirty with new content to be written on the next save.
    * @param index - Zero-based packet index.
    * @param data - New packet data to store and use when saving.

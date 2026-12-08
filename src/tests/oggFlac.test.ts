@@ -1,6 +1,8 @@
 /** @packageDocumentation OGG FLAC file format tests — ported from taglib/tests/test_oggflac.cpp */
 
 import { describe, expect, it } from "vitest";
+import { ByteVector } from "../byteVector.js";
+import { OggFile } from "../ogg/oggFile.js";
 import { OggFlacFile } from "../ogg/flac/oggFlacFile.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { ReadStyle } from "../toolkit/types.js";
@@ -15,6 +17,29 @@ function longText(length: number): string {
 }
 
 describe("OGG FLAC", () => {
+  it("does not read packet payloads above a requested size limit", async () => {
+    class TrackedStream extends ByteVectorStream {
+      requests: number[] = [];
+      override async readBlock(length: number): Promise<ByteVector> {
+        this.requests.push(length);
+        return await super.readBlock(length);
+      }
+    }
+    class PacketReader extends OggFile {
+      tag(): null { return null; }
+      audioProperties(): null { return null; }
+      sample(limit: number): AsyncGenerator<ByteVector> { return this.boundedPackets(limit); }
+    }
+    const stream = new TrackedStream(readTestData("empty_flac.oga"));
+    const reader = new PacketReader(stream);
+    const rejected = reader.sample(50);
+    expect((await rejected.next()).done).toBe(true);
+    expect(stream.requests).not.toContain(51);
+    const accepted = reader.sample(51);
+    expect((await accepted.next()).value?.length).toBe(51);
+    await accepted.return(undefined);
+  });
+
   it("testFramingBit", async () => {
     // C++: test_oggflac.cpp – TestOggFLAC::testFramingBit
     const data = readTestData("empty_flac.oga");

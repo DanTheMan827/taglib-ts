@@ -15,6 +15,9 @@ const FLAC_STREAMINFO_MAGIC = ByteVector.fromString(
   StringType.Latin1,
 );
 
+/** 24-bit FLAC metadata payload plus mapping bytes and block header. */
+const MAX_METADATA_PACKET_SIZE = (1 << 24) + 17;
+
 /**
  * Implementation of a FLAC-in-OGG file.
  *
@@ -121,7 +124,8 @@ export class OggFlacFile extends OggFile {
    * @param readStyle - Level of detail for audio property parsing.
    */
   private async read(readProperties: boolean, readStyle: ReadStyle): Promise<void> {
-    const headerPacket = await this.packet(0);
+    const packets = this.boundedPackets(MAX_METADATA_PACKET_SIZE);
+    const headerPacket = (await packets.next()).value ?? new ByteVector();
 
     // Minimum: 5 (prefix) + 2 (versions) + 2 (numHeaders) + 4 (fLaC) + 4 (block header) = 17
     if (headerPacket.length < 17) {
@@ -158,10 +162,9 @@ export class OggFlacFile extends OggFile {
 
     // Search subsequent packets for the Vorbis comment block (type 4)
     for (let i = 1; i <= Math.min(numHeaderPackets, 1023); i++) {
-      const pkt = await this.packet(i);
-      if (pkt.length < 4) {
-        continue;
-      }
+      const next = await packets.next();
+      if (next.done || next.value.length < 4) break;
+      const pkt = next.value;
 
       // Metadata block header: type in lower 7 bits of first byte
       const blockType = pkt.get(0) & 0x7f;
@@ -172,5 +175,6 @@ export class OggFlacFile extends OggFile {
         break;
       }
     }
+    await packets.return(undefined);
   }
 }
