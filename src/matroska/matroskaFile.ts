@@ -974,11 +974,12 @@ export class MatroskaFile extends File {
 
     // Parse Info
     const infoOffset = elementPositions.get(EbmlId.Info);
-    if (infoOffset !== undefined && readProperties) {
+    let segmentTitle = "";
+    if (infoOffset !== undefined) {
       await this._stream.seek(infoOffset, Position.Beginning);
       const infoEl = await readElement(this._stream);
       if (infoEl && infoEl.id === EbmlId.Info) {
-        await this.parseInfo(infoEl, readProperties);
+        segmentTitle = await this.parseInfo(infoEl, readProperties);
       }
     }
 
@@ -1044,15 +1045,13 @@ export class MatroskaFile extends File {
       this._properties.setDocTypeVersion(docTypeVersion);
       this._properties.setFileLength(fileLength);
 
-      if (this._tag) {
-        this._tag.segmentTitle = this._properties.title;
-      }
     }
 
     // Ensure a tag object always exists (even if empty)
     if (!this._tag) {
       this._tag = new MatroskaTag();
     }
+    this._tag.segmentTitle = segmentTitle;
 
     // In Accurate mode: validate that each SeekHead entry actually points to the
     // expected element.  Mirrors C++ SeekHead::isValid().
@@ -1215,9 +1214,8 @@ export class MatroskaFile extends File {
    * @param infoEl - The Info EBML element to parse.
    * @param readProperties - Whether to populate audio properties.
    */
-  private async parseInfo(infoEl: EbmlElement, readProperties: boolean): Promise<void> {
-    if (!readProperties) return;
-    if (!this._properties) {
+  private async parseInfo(infoEl: EbmlElement, readProperties: boolean): Promise<string> {
+    if (readProperties && !this._properties) {
       this._properties = new MatroskaProperties(this._readStyle);
     }
 
@@ -1231,10 +1229,10 @@ export class MatroskaFile extends File {
     for (const child of children) {
       switch (child.id) {
         case EbmlId.TimestampScale:
-          timestampScale = await readUintValue(this._stream, child);
+          if (readProperties) timestampScale = await readUintValue(this._stream, child);
           break;
         case EbmlId.Duration:
-          duration = await readFloatValue(this._stream, child);
+          if (readProperties) duration = await readFloatValue(this._stream, child);
           break;
         case EbmlId.Title:
           title = await readStringValue(this._stream, child);
@@ -1245,11 +1243,10 @@ export class MatroskaFile extends File {
     // Duration is in TimestampScale units; convert to milliseconds
     if (duration > 0) {
       const durationMs = Math.round((duration * timestampScale) / 1000000);
-      this._properties.setLengthInMilliseconds(durationMs);
+      this._properties?.setLengthInMilliseconds(durationMs);
     }
-    if (title) {
-      this._properties.setTitle(title);
-    }
+    if (readProperties && title) this._properties?.setTitle(title);
+    return title;
   }
 
   /**

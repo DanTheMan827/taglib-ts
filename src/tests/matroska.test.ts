@@ -34,6 +34,14 @@ async function openMatroskaFile(
 }
 
 describe("Matroska", () => {
+  it("reads the segment title without audio properties", async () => {
+    // C++: test_matroska.cpp – TestMatroska::testSegmentTitleWithoutAudioProperties
+    const matroska = await MatroskaFile.open(openTestStream("optimized.mkv"), false);
+    expect(matroska.isValid).toBe(true);
+    expect(matroska.audioProperties()).toBeNull();
+    expect(matroska.tag()?.title).toBe("handbrake");
+  });
+
   it("encodes EBML sizes on either side of reserved limits", async () => {
     // C++: test_matroska.cpp – TestMatroska::testElementSizeLength
     for (let width = 1; width <= 7; width++) {
