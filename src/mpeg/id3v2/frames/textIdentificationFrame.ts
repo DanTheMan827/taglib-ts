@@ -98,10 +98,11 @@ export class TextIdentificationFrame extends Id3v2Frame {
     this._parseRawData();
     // Auto-upgrade: if any field needs non-Latin1 chars, use UTF-8 (matching
     // C++ TagLib's TextIdentificationFrame::renderFields() behaviour).
-    const encoding = this._encoding === StringType.Latin1 &&
+    const preferred = this._encoding === StringType.Latin1 &&
       this._fieldList.some(needsNonLatin1Encoding)
       ? StringType.UTF8
       : this._encoding;
+    const encoding = version < 4 && preferred !== StringType.Latin1 ? StringType.UTF16 : preferred;
     const v = new ByteVector();
     v.append(encoding);
 

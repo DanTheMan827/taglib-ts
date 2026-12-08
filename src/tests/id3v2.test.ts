@@ -1,3 +1,4 @@
+import { UnsynchronizedLyricsFrame } from "../mpeg/id3v2/frames/unsynchronizedLyricsFrame.js";
 import { PropertyMap } from "../toolkit/propertyMap.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -1559,4 +1560,42 @@ it.each([255, 256, 300])("renders at most 255 %i ID3v2 chapter references", (cou
   expect(parsed.childElements[254].toString()).toBe("C254");
   expect(parsed.embeddedFrameList).toHaveLength(1);
   expect(parsed.embeddedFrameList[0].header.frameId.toString()).toBe("TIT2");
+});
+
+it("edits representable ID3v2 property frames in place, preserving metadata and order", () => {
+  // C++: TestID3v2::testSetPropertiesUpdatesFrameInPlace (upstream 80e42828).
+  const tag = new Id3v2Tag();
+  const title = new TextIdentificationFrame(ByteVector.fromString("TIT2"), StringType.Latin1);
+  title.text = "Title";
+  const comment = new CommentsFrame(StringType.Latin1);
+  comment.language = ByteVector.fromString("deu");
+  comment.text = "hallo";
+  const lyrics = new UnsynchronizedLyricsFrame(StringType.Latin1);
+  lyrics.language = ByteVector.fromString("deu");
+  lyrics.text = "la la";
+  const userText = new UserTextIdentificationFrame(StringType.Latin1);
+  userText.fieldList = ["MyTag", "x"];
+  for (const frame of [title, comment, lyrics, userText]) tag.addFrame(frame);
+  const next = tag.properties();
+  next.replace("TITLE", ["Title, edited"]);
+  next.replace("COMMENT", ["tschuess"]);
+  next.replace("LYRICS", ["la la la"]);
+  next.replace("MYTAG", ["y"]);
+  expect(tag.setProperties(next).size).toBe(0);
+  expect(tag.frameList[0]).toBe(title);
+  expect(tag.frameList[1]).toBe(comment);
+  expect(tag.frameList[2]).toBe(lyrics);
+  expect(tag.frameList[3]).toBe(userText);
+  expect(title.encoding).toBe(StringType.Latin1);
+  expect(comment.language.toString()).toBe("deu");
+  expect(lyrics.language.toString()).toBe("deu");
+  expect(userText.description).toBe("MyTag");
+  expect(tag.properties().get("MYTAG")).toEqual(["y"]);
+  const replacement = new PropertyMap();
+  replacement.replace("COMMENT", ["a", "b"]);
+  expect(tag.setProperties(replacement).size).toBe(0);
+  expect(tag.frameListByFrameId("COMM")).toHaveLength(0);
+  expect(tag.frameListByFrameId("TXXX")).toHaveLength(1);
+  expect(tag.properties().get("MYTAG")).toBeUndefined();
+  expect(tag.properties().get("COMMENT")).toEqual(["a", "b"]);
 });

@@ -17,7 +17,7 @@ import { CommentsFrame } from "./frames/commentsFrame.js";
 import { AttachedPictureFrame, PictureType } from "./frames/attachedPictureFrame.js";
 import { UniqueFileIdentifierFrame } from "./frames/uniqueFileIdentifierFrame.js";
 import { UnsynchronizedLyricsFrame } from "./frames/unsynchronizedLyricsFrame.js";
-import { UserUrlLinkFrame } from "./frames/urlLinkFrame.js";
+import { UrlLinkFrame, UserUrlLinkFrame } from "./frames/urlLinkFrame.js";
 import { genre as id3v1Genre } from "../id3v1/id3v1Genres.js";
 
 /**
@@ -543,6 +543,7 @@ export class Id3v2Tag extends Tag {
     if (frame instanceof UserUrlLinkFrame && frame.description && frame.url) {
       return [frame.description.toUpperCase(), [frame.url]];
     }
+    if (propName && frame instanceof UrlLinkFrame && frame.url) return [propName, [frame.url]];
     if (propName && frame instanceof TextIdentificationFrame && frame.fieldList.length > 0) {
       return [propName, frameId === "TCON" ? frame.fieldList.map(genreFieldValue) : frame.fieldList];
     }
@@ -570,7 +571,36 @@ export class Id3v2Tag extends Tag {
   }
 
   /**
-   * Apply properties without rewriting frames when their combined values are unchanged.
+   * Update the only existing frame for an edited property when its type can hold the values.
+   * @param frame - The frame that presently stores the property.
+   * @param canonicalId - The standard ID for the key, if one exists.
+   * @param values - New values.
+   * @returns Whether the frame was updated in its original position.
+   */
+  private updatePropertyFrame(frame: Id3v2Frame, canonicalId: string | undefined, values: string[]): boolean {
+    if (frame instanceof UserTextIdentificationFrame) {
+      frame.fieldList = [frame.description, ...values];
+      return true;
+    }
+    const id = frame.header.frameId.toString(StringType.Latin1);
+    if (frame instanceof TextIdentificationFrame && id === canonicalId) {
+      frame.fieldList = values.slice();
+      return true;
+    }
+    if (values.length !== 1) return false;
+    if (frame instanceof CommentsFrame || frame instanceof UnsynchronizedLyricsFrame) {
+      frame.text = values[0];
+      return true;
+    }
+    if (frame instanceof UserUrlLinkFrame || (frame instanceof UrlLinkFrame && id === canonicalId)) {
+      frame.url = values[0];
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Apply properties without replacing compatible or unchanged frames.
    * @param properties - The property map to apply.
    * @returns A property map containing values that could not be stored.
    */
@@ -588,6 +618,12 @@ export class Id3v2Tag extends Tag {
     const equalValues = (a: string[], b: string[]): boolean =>
       a.length === b.length && a.every((value, i) => value === b[i]);
 
+    for (const [key, group] of groups) {
+      if (!properties.contains(key)) {
+        for (const { frame } of group) this.removeFrame(frame);
+      }
+    }
+
     for (const [key, values] of properties.entries()) {
       const group = groups.get(key) ?? [];
       const frameId = propertyToFrameId.get(key);
@@ -595,13 +631,20 @@ export class Id3v2Tag extends Tag {
       if (frameId !== "TIPL" && frameId !== "TMCL" &&
         equalValues(group.flatMap(entry => entry.values), values)) continue;
 
+      if (values.length && group.length === 1 && frameId !== "TIPL" &&
+        this.updatePropertyFrame(group[0].frame, frameId, values)) continue;
+
       const preferred = values.length ? group.find(entry => equalValues(entry.values, values)) : undefined;
       for (const entry of group) {
         if (entry !== preferred) this.removeFrame(entry.frame);
       }
       if (preferred || values.length === 0) continue;
 
-      if (frameId) {
+      if (frameId?.startsWith("W") && frameId !== "WFED" && values.length === 1) {
+        const frame = new UrlLinkFrame(ByteVector.fromString(frameId, StringType.Latin1));
+        frame.url = values[0];
+        this.addFrame(frame);
+      } else if (frameId && (!frameId.startsWith("W") || frameId === "WFED")) {
         const frame = new TextIdentificationFrame(
           ByteVector.fromString(frameId, StringType.Latin1),
           Id3v2FrameFactory.instance.defaultTextEncoding,
