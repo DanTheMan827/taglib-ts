@@ -96,9 +96,10 @@ class FilePropertiesObject implements BaseObject {
     if (this.data.length < 64) return;
     const duration = this.data.toLongLong(40, false);
     const preroll = this.data.toLongLong(56, false);
-    file._properties!.setLengthInMilliseconds(
-      Math.trunc(Number(duration) / 10000.0 - Number(preroll) + 0.5),
-    );
+    const milliseconds = Number(duration) / 10000.0 - Number(preroll) + 0.5;
+    if (milliseconds > -0x80000000 && milliseconds < 0x7fffffff) {
+      file._properties!.setLengthInMilliseconds(Math.trunc(milliseconds));
+    }
   }
   render(): ByteVector { return baseRender(this); }
 }
