@@ -213,16 +213,44 @@ export async function findElement(stream: IOStream, targetId: number, maxOffset:
   return null;
 }
 
+/** Shared allocation allowance for an EBML metadata read. */
+export class EbmlElementBudget {
+  private remaining: number;
+  exceeded = false;
+
+  constructor(fileLength: number) {
+    this.remaining = Math.min(1_000_000, Math.max(1024, Math.floor(fileLength / 32)));
+  }
+
+  take(): boolean {
+    if (this.remaining <= 0) {
+      this.exceeded = true;
+      return false;
+    }
+    this.remaining--;
+    return true;
+  }
+}
+
 /**
- * Read all child elements within a master element's data range.
+ * Read child elements within a master element's data range.
  */
-export async function readChildElements(stream: IOStream, parentDataOffset: number, parentDataSize: number): Promise<EbmlElement[]> {
-  const endOffset = Math.min(parentDataOffset + parentDataSize, await stream.length());
+export async function readChildElements(
+  stream: IOStream, parentDataOffset: number, parentDataSize: number, budget?: EbmlElementBudget,
+): Promise<EbmlElement[]> {
+  const length = await stream.length();
+  const remaining = budget ?? new EbmlElementBudget(length);
+  if (remaining.exceeded) return [];
+  const endOffset = Math.min(parentDataOffset + parentDataSize, length);
   const children: EbmlElement[] = [];
   await stream.seek(parentDataOffset, Position.Beginning);
-  while ((await stream.tell()) < endOffset && children.length < 50_000) {
+  while ((await stream.tell()) < endOffset) {
+    if (children.length >= 50_000) {
+      remaining.exceeded = true;
+      break;
+    }
     const element = await readElement(stream, endOffset);
-    if (!element) break;
+    if (!element || !remaining.take()) break;
     children.push(element);
     await skipElement(stream, element);
   }

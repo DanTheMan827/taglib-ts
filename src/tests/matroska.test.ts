@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { FileRef } from "../fileRef.js";
 import {
   EbmlId,
+  EbmlElementBudget,
   encodeVint,
   readVint,
   combineByteVectors,
@@ -34,6 +35,16 @@ async function openMatroskaFile(
   const stream = openTestStream(filename);
   return await MatroskaFile.open(stream, readProperties, readStyle);
 }
+
+it("shares an EBML element budget with a small-file minimum and a size-scaled ceiling", () => {
+  for (const [bytes, permitted] of [[64, 1024], [65_536, 2048], [100_000_000, 1_000_000]]) {
+    const budget = new EbmlElementBudget(bytes);
+    let accepted = 0;
+    while (accepted <= permitted && budget.take()) accepted++;
+    expect(accepted).toBe(permitted);
+    expect(budget.exceeded).toBe(true);
+  }
+});
 
 describe("Matroska", () => {
   it("retains segment layout when AvoidInsert moves tags and appends attachments", async () => {

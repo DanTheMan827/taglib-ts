@@ -16,6 +16,7 @@ import {
   renderUintElement,
   combineByteVectors,
   type EbmlElement,
+  EbmlElementBudget,
 } from "./ebml/ebmlElement.js";
 
 // TargetTypeValue matches the Matroska specification
@@ -616,14 +617,15 @@ export class MatroskaTag extends Tag {
   /**
    * Parse Tags element (0x1254C367) from the stream.
    */
-  static async parseFromStream(stream: IOStream, tagsElement: EbmlElement): Promise<MatroskaTag> {
+  static async parseFromStream(stream: IOStream, tagsElement: EbmlElement, budget?: EbmlElementBudget): Promise<MatroskaTag> {
+    budget ??= new EbmlElementBudget(await stream.length());
     const tag = new MatroskaTag();
     const dataOffset = tagsElement.offset + tagsElement.headSize;
-    const tagElements = await readChildElements(stream, dataOffset, tagsElement.dataSize);
+    const tagElements = await readChildElements(stream, dataOffset, tagsElement.dataSize, budget);
 
     for (const tagEl of tagElements) {
       if (tagEl.id === EbmlId.Tag) {
-        await tag.parseTagElement(stream, tagEl);
+        await tag.parseTagElement(stream, tagEl, budget);
       }
     }
     return tag;
@@ -632,13 +634,14 @@ export class MatroskaTag extends Tag {
   /**
    * Parse Attachments element (0x1941A469) from the stream.
    */
-  async parseAttachments(stream: IOStream, attachmentsElement: EbmlElement): Promise<void> {
+  async parseAttachments(stream: IOStream, attachmentsElement: EbmlElement, budget?: EbmlElementBudget): Promise<void> {
+    budget ??= new EbmlElementBudget(await stream.length());
     const dataOffset = attachmentsElement.offset + attachmentsElement.headSize;
-    const children = await readChildElements(stream, dataOffset, attachmentsElement.dataSize);
+    const children = await readChildElements(stream, dataOffset, attachmentsElement.dataSize, budget);
 
     for (const child of children) {
       if (child.id === EbmlId.AttachedFile) {
-        await this.parseAttachedFile(stream, child);
+        await this.parseAttachedFile(stream, child, budget);
       }
     }
   }
@@ -648,9 +651,9 @@ export class MatroskaTag extends Tag {
    * @param stream - The I/O stream to read from.
    * @param tagElement - The Tag EBML element to parse.
    */
-  private async parseTagElement(stream: IOStream, tagElement: EbmlElement): Promise<void> {
+  private async parseTagElement(stream: IOStream, tagElement: EbmlElement, budget?: EbmlElementBudget): Promise<void> {
     const dataOffset = tagElement.offset + tagElement.headSize;
-    const children = await readChildElements(stream, dataOffset, tagElement.dataSize);
+    const children = await readChildElements(stream, dataOffset, tagElement.dataSize, budget);
 
     let targetTypeValue = TargetTypeValue.None;
     let trackUid = 0;
@@ -662,7 +665,7 @@ export class MatroskaTag extends Tag {
     for (const child of children) {
       if (child.id === EbmlId.Targets) {
         const targetChildren = await readChildElements(stream,
-          child.offset + child.headSize, child.dataSize);
+          child.offset + child.headSize, child.dataSize, budget);
         for (const tc of targetChildren) {
           switch (tc.id) {
             case EbmlId.TargetTypeValue:
@@ -689,7 +692,7 @@ export class MatroskaTag extends Tag {
     for (const child of children) {
       if (child.id === EbmlId.SimpleTag) {
         await this.parseSimpleTag(stream, child, targetTypeValue,
-          trackUid, editionUid, chapterUid, attachmentUid);
+          trackUid, editionUid, chapterUid, attachmentUid, budget);
       }
     }
   }
@@ -712,9 +715,10 @@ export class MatroskaTag extends Tag {
     editionUid: number,
     chapterUid: number,
     attachmentUid: number,
+    budget?: EbmlElementBudget,
   ): Promise<void> {
     const dataOffset = simpleTagElement.offset + simpleTagElement.headSize;
-    const children = await readChildElements(stream, dataOffset, simpleTagElement.dataSize);
+    const children = await readChildElements(stream, dataOffset, simpleTagElement.dataSize, budget);
 
     let name = "";
     let value = "";
@@ -763,9 +767,9 @@ export class MatroskaTag extends Tag {
    * @param stream - The I/O stream to read from.
    * @param element - The AttachedFile EBML element to parse.
    */
-  private async parseAttachedFile(stream: IOStream, element: EbmlElement): Promise<void> {
+  private async parseAttachedFile(stream: IOStream, element: EbmlElement, budget?: EbmlElementBudget): Promise<void> {
     const dataOffset = element.offset + element.headSize;
-    const children = await readChildElements(stream, dataOffset, element.dataSize);
+    const children = await readChildElements(stream, dataOffset, element.dataSize, budget);
 
     let description = "";
     let fileName = "";

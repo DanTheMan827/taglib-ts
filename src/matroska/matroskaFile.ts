@@ -11,6 +11,7 @@ import { MatroskaProperties } from "./matroskaProperties.js";
 import { MatroskaChapters } from "./matroskaChapters.js";
 import {
   EbmlId,
+  EbmlElementBudget,
   idSize,
   readElement,
   readElementId,
@@ -146,6 +147,8 @@ export class MatroskaFile extends File {
   /** Shared read promise so repeated hydration does not duplicate attachments. */
   private _attachmentRead: Promise<void> | null = null;
 
+  private _elementBudget?: EbmlElementBudget;
+
   /**
    * Private constructor — use {@link MatroskaFile.open} instead.
    * @param stream - The underlying I/O stream.
@@ -173,6 +176,7 @@ export class MatroskaFile extends File {
     const f = new MatroskaFile(stream, readStyle);
     if (f.isOpen) {
       await f.read(readProperties, readStyle, options.deferAttachments === true);
+      if (f._elementBudget?.exceeded) f._valid = false;
     }
     return f;
   }
@@ -183,9 +187,10 @@ export class MatroskaFile extends File {
     const el = this._deferredAttachments;
     if (!el || !this._tag) return;
     this._deferredAttachments = null;
-    this._attachmentRead = this._tag.parseAttachments(this._stream, el);
+    this._attachmentRead = this._tag.parseAttachments(this._stream, el, this._elementBudget);
     try {
       await this._attachmentRead;
+      if (this._elementBudget?.exceeded) this._valid = false;
     } finally {
       this._attachmentRead = null;
     }
@@ -225,6 +230,7 @@ export class MatroskaFile extends File {
 
     if (!this._tag) this._tag = new MatroskaTag();
     await this.loadAttachments();
+    if (!this._valid) return false;
 
     const newTagsData = this._tag.renderTags();
     const newAttachmentsData = this._tag.renderAttachments();
@@ -886,6 +892,7 @@ export class MatroskaFile extends File {
    */
   private async read(readProperties: boolean, readStyle: ReadStyle, deferAttachments: boolean): Promise<void> {
     const fileLength = await this.fileLength();
+    this._elementBudget = new EbmlElementBudget(fileLength);
     await this._stream.seek(0, Position.Beginning);
 
     // Read EBML header element
@@ -903,6 +910,7 @@ export class MatroskaFile extends File {
         this._stream,
         header.offset + header.headSize,
         header.dataSize,
+        this._elementBudget,
       );
       for (const child of headerChildren) {
         switch (child.id) {
@@ -1023,7 +1031,7 @@ export class MatroskaFile extends File {
         this._tagsEl = tagsEl;
         this._tagsAllocatedSize = tagsEl.headSize + tagsEl.dataSize
           + await this.scanTrailingVoids(tagsEl.offset + tagsEl.headSize + tagsEl.dataSize, segmentEnd);
-        this._tag = await MatroskaTag.parseFromStream(this._stream, tagsEl);
+        this._tag = await MatroskaTag.parseFromStream(this._stream, tagsEl, this._elementBudget);
       }
     }
 
@@ -1038,7 +1046,7 @@ export class MatroskaFile extends File {
           + await this.scanTrailingVoids(attachmentsEl.offset + attachmentsEl.headSize + attachmentsEl.dataSize, segmentEnd);
         if (!this._tag) this._tag = new MatroskaTag();
         if (deferAttachments) this._deferredAttachments = attachmentsEl;
-        else await this._tag.parseAttachments(this._stream, attachmentsEl);
+        else await this._tag.parseAttachments(this._stream, attachmentsEl, this._elementBudget);
       }
     }
 
@@ -1051,7 +1059,7 @@ export class MatroskaFile extends File {
         this._chaptersEl = chaptersEl;
         this._chaptersAllocatedSize = chaptersEl.headSize + chaptersEl.dataSize
           + await this.scanTrailingVoids(chaptersEl.offset + chaptersEl.headSize + chaptersEl.dataSize, segmentEnd);
-        this._chapters = await MatroskaChapters.parseFromStream(this._stream, chaptersEl);
+        this._chapters = await MatroskaChapters.parseFromStream(this._stream, chaptersEl, this._elementBudget);
         if (this._chapters.isEmpty()) {
           this._chapters = null;
         }
@@ -1189,7 +1197,7 @@ export class MatroskaFile extends File {
     positions: Map<number, number>,
   ): Promise<void> {
     const dataOffset = seekHeadEl.offset + seekHeadEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, seekHeadEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, seekHeadEl.dataSize, this._elementBudget);
 
     for (const child of children) {
       if (child.id === EbmlId.Seek) {
@@ -1210,7 +1218,7 @@ export class MatroskaFile extends File {
     positions: Map<number, number>,
   ): Promise<void> {
     const dataOffset = seekEl.offset + seekEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, seekEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, seekEl.dataSize, this._elementBudget);
 
     let seekId = 0;
     let seekPosition = -1;
@@ -1243,7 +1251,7 @@ export class MatroskaFile extends File {
     }
 
     const dataOffset = infoEl.offset + infoEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, infoEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, infoEl.dataSize, this._elementBudget);
 
     let timestampScale = 1000000; // Default: 1ms in nanoseconds
     let duration = 0;
@@ -1282,7 +1290,7 @@ export class MatroskaFile extends File {
     }
 
     const dataOffset = tracksEl.offset + tracksEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, tracksEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, tracksEl.dataSize, this._elementBudget);
 
     let foundAudioTrack = false;
 
@@ -1303,7 +1311,7 @@ export class MatroskaFile extends File {
    */
   private async parseTrackEntry(trackEntryEl: EbmlElement, audioAlreadyFound: boolean): Promise<void> {
     const dataOffset = trackEntryEl.offset + trackEntryEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, trackEntryEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, trackEntryEl.dataSize, this._elementBudget);
 
     let trackType = 0;
     let codecId = "";
@@ -1343,7 +1351,7 @@ export class MatroskaFile extends File {
     this._properties!.setSampleRate(8000);
     this._properties!.setChannels(1);
     const dataOffset = audioEl.offset + audioEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, audioEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, audioEl.dataSize, this._elementBudget);
 
     for (const child of children) {
       switch (child.id) {
