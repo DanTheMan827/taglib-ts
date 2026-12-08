@@ -222,7 +222,16 @@ export class Id3v2Tag extends Tag {
       if (isPadding) break;
 
       const result = frameFactory.createFrame(frameData, header, pos);
-      if (!result.frame || result.size === 0) {
+      if (result.size === 0) break;
+      if (!result.frame) {
+        const next = pos + result.size;
+        const idLength = version < 3 ? 3 : 4;
+        const nextId = frameData.mid(next, idLength).toString(StringType.Latin1);
+        if (next === frameData.length || frameData.get(next) === 0 ||
+          (nextId.length === idLength && /^[A-Z0-9]+$/.test(nextId))) {
+          pos = next;
+          continue;
+        }
         break;
       }
 

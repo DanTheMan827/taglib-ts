@@ -1398,6 +1398,27 @@ describe("ID3v2", () => {
   // Tag-level operations
   // =========================================================================
   describe("Id3v2Tag", () => {
+    it("keeps readable frames after an unrecognized identifier", async () => {
+      // C++: test_id3v2.cpp – TestID3v2::testSkipUnreadableFrame
+      const frames = new ByteVector();
+      for (const [id, text] of [["TIT2", "Title"], ["bad!", "ignored"], ["TPE1", "Artist"], ["CM1 ", "ignored"], ["TALB", "Album"]]) {
+        const payload = ByteVector.fromSize(1, 0);
+        payload.append(ByteVector.fromString(text));
+        frames.append(ByteVector.fromString(id));
+        frames.append(SynchData.fromUInt(payload.length));
+        frames.append(ByteVector.fromSize(2));
+        frames.append(payload);
+      }
+      const data = new ByteVector(Uint8Array.of(0x49, 0x44, 0x33, 4, 0, 0));
+      data.append(SynchData.fromUInt(frames.length));
+      data.append(frames);
+      const tag = await Id3v2Tag.readFrom(new ByteVectorStream(data), 0);
+      expect(tag.title).toBe("Title");
+      expect(tag.artist).toBe("Artist");
+      expect(tag.album).toBe("Album");
+      expect(tag.render().find(ByteVector.fromString("bad!"))).toBe(-1);
+    });
+
     it("decodes the compressed APIC despite an inaccurate size hint", async () => {
       // C++: test_id3v2.cpp – TestID3v2::testCompressedFrameWithBrokenLength
       const stream = openTestStream("compressed_id3_frame_invalid.mp3");
