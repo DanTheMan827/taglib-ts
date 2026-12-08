@@ -157,7 +157,10 @@ export class Mp4Properties extends AudioProperties {
     }
 
     if (unit > 0 && length > 0) {
-      this._lengthMs = Math.round((length * 1000) / unit);
+      const lengthMs = (length * 1000) / unit;
+      if (lengthMs > 0 && lengthMs < 0x7fffffff) {
+        this._lengthMs = Math.trunc(lengthMs + 0.5);
+      }
     }
 
     // Read codec from stsd
