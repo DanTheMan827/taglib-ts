@@ -512,3 +512,42 @@ describe("WAV display chunks", () => {
     expect((await WavFile.open(stream)).hasDISPData).toBe(false);
   });
 });
+
+it("retains trailing APE metadata outside the RIFF chunks when appending WAV tags", async () => {
+  // C++: TestWAV::testTrailingAPETagIsNotAChunk (upstream 96c78933).
+  const { ApeTag } = await import("../ape/apeTag.js");
+  const ape = new ApeTag();
+  ape.title = "APE Title";
+  const trailing = ape.render();
+  const data = readTestDataBV("empty.wav");
+  data.append(trailing);
+  const stream = new ByteVectorStream(data);
+  const wav = await WavFile.open(stream);
+  wav.id3v2Tag!.title = "ID3v2 Title";
+  wav.infoTag.title = "INFO Title";
+  expect(await wav.save()).toBe(true);
+  const result = stream.data();
+  expect(result.mid(result.length - trailing.length).equals(trailing)).toBe(true);
+  expect(result.toUInt(4,false)).toBe(result.length - trailing.length - 8);
+  const read = await WavFile.open(stream);
+  expect(read.id3v2Tag!.title).toBe("ID3v2 Title");
+  expect(read.infoTag.title).toBe("INFO Title");
+});
+
+it("repairs an overstated final WAV audio size before appending tags", async () => {
+  // C++: TestWAV::testSaveAfterOversizedDataChunk (upstream 96c78933).
+  const data = readTestDataBV("empty.wav");
+  const actualSize = data.toUInt(40,false);
+  data.data.set(ByteVector.fromUInt(actualSize + 100,false).data,40);
+  const stream = new ByteVectorStream(data);
+  const wav = await WavFile.open(stream);
+  const length = wav.audioProperties()!.lengthInMilliseconds;
+  wav.id3v2Tag!.title = "ID3v2 Title";
+  wav.infoTag.title = "INFO Title";
+  expect(await wav.save()).toBe(true);
+  const reopened = await WavFile.open(stream);
+  expect(reopened.id3v2Tag!.title).toBe("ID3v2 Title");
+  expect(reopened.infoTag.title).toBe("INFO Title");
+  expect(reopened.audioProperties()!.lengthInMilliseconds).toBe(length);
+  expect(stream.data().toUInt(40,false)).toBe(actualSize);
+});

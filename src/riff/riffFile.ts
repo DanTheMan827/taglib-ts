@@ -31,6 +31,8 @@ interface ChunkInfo {
   size: number;
   /** Number of pad bytes appended after the data to align to an even boundary (0 or 1). */
   padding: number;
+  /** Audio extent was shortened to fit the physical file. */
+  clamped?: boolean;
 }
 
 /**
@@ -169,6 +171,7 @@ export abstract class RiffFile extends File {
     const delta = data.length + padding - oldSize;
     chunk.size = data.length;
     chunk.padding = padding;
+    chunk.clamped = false;
     for (let i = index + 1; i < this._chunks.length; ++i) this._chunks[i].offset += delta;
     await this.updateFileSize();
   }
@@ -190,9 +193,25 @@ export abstract class RiffFile extends File {
     header.append(data);
     if (padding) header.append(0);
 
-    const endOffset = await this.fileLength();
-    await this.seek(endOffset);
-    await this.writeBlock(header);
+    const last = this._chunks[this._chunks.length - 1];
+    if (!last) return;
+    if (last.clamped && !this._isLongForm) {
+      await this.seek(last.offset - 4);
+      await this.writeBlock(ByteVector.fromUInt(last.size, this._bigEndian));
+      last.clamped = false;
+    }
+
+    let endOffset = last.offset + last.size + last.padding;
+    if (endOffset % 2 !== 0) {
+      if (last.padding) {
+        await this.removeBlock(--endOffset, 1);
+        last.padding = 0;
+      } else {
+        await this.insert(ByteVector.fromSize(1, 0), endOffset++, 0);
+        last.padding = 1;
+      }
+    }
+    await this.insert(header, endOffset, 0);
 
     this._chunks.push({
       name,
@@ -321,16 +340,26 @@ export abstract class RiffFile extends File {
       // Clamp the decoded payload to the available bytes, before converting a long size to Number.
       const usesLongSize = this._isLongForm && chunkName === "data"
         && declaredSize === LONG_FORM_SIZE_SENTINEL && this._dataSize64 > 0n;
+      const clamped = !usesLongSize && declaredSize > available;
+      if (clamped && chunkName !== (this._bigEndian ? "SSND" : "data")) break;
       const chunkSize = usesLongSize
         ? (this._dataSize64 > BigInt(available) ? available : Number(this._dataSize64))
         : Math.min(declaredSize, available);
-      const padding = chunkSize % 2 !== 0 ? 1 : 0;
+      const end = dataOffset + chunkSize;
+      let padding = 0;
+      if (end % 2 !== 0 && end < fileLen) {
+        await this.seek(end);
+        const byte = await this.readBlock(1);
+        if (byte.length === 1 && (byte.get(0) === 0 ||
+          isValidChunkName((await this.readBlock(4)).toString(StringType.Latin1)))) padding = 1;
+      }
 
       this._chunks.push({
         name: chunkName,
         offset: dataOffset,
         size: chunkSize,
         padding,
+        clamped,
       });
 
       pos = dataOffset + chunkSize + padding;
@@ -355,7 +384,9 @@ export abstract class RiffFile extends File {
       return;
     }
 
-    const size = (await this.fileLength()) - 8;
+    const last = this._chunks[this._chunks.length - 1];
+    if (!last) return;
+    const size = last.offset + last.size + last.padding - 8;
     await this.seek(4);
     await this.writeBlock(ByteVector.fromUInt(size, this._bigEndian));
   }
