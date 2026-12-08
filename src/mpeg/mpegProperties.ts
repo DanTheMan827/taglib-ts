@@ -131,10 +131,13 @@ export class MpegProperties extends AudioProperties {
         const timePerFrame =
           (firstHeader.samplesPerFrame * 1000.0) / this._sampleRate;
         const duration = timePerFrame * xingHeader.totalFrames;
-        this._lengthInMs = Math.round(duration);
-        this._bitrate = Math.round(
-          (xingHeader.totalSize * 8.0) / duration,
-        );
+        if (duration > 0 && duration < 0x7fffffff) {
+          this._lengthInMs = Math.trunc(duration + 0.5);
+          const bitrate = (xingHeader.totalSize * 8.0) / duration;
+          if (bitrate >= 0 && bitrate < 0x7fffffff) {
+            this._bitrate = Math.trunc(bitrate + 0.5);
+          }
+        }
       }
       return;
     }
@@ -241,7 +244,10 @@ export class MpegProperties extends AudioProperties {
 
     const streamLength = lastOffset - firstOffset + lastHeader.frameLength;
     if (streamLength > 0) {
-      this._lengthInMs = Math.round((streamLength * 8.0) / this._bitrate);
+      const duration = (streamLength * 8.0) / this._bitrate;
+      if (duration > 0 && duration < 0x7fffffff) {
+        this._lengthInMs = Math.trunc(duration + 0.5);
+      }
     }
   }
 }
