@@ -753,14 +753,19 @@ export class ByteVector {
   }
 
   /**
-   * Decode a base64-encoded ByteVector. Returns an empty ByteVector on
+   * Decode base64, ignoring spaces, tabs, CR and LF. Returns an empty ByteVector on
    * invalid input.
    */
   static fromBase64(input: ByteVector): ByteVector {
     if (input._data.length === 0) {
       return new ByteVector();
     }
-    const decoded = base64Decode(input._data);
+    const nonWhitespace = (byte: number): boolean =>
+      byte !== 0x20 && byte !== 0x09 && byte !== 0x0d && byte !== 0x0a;
+    const data = input._data.every(nonWhitespace)
+      ? input._data
+      : input._data.filter(nonWhitespace);
+    const decoded = base64Decode(data);
     if (decoded === null) {
       return new ByteVector();
     }

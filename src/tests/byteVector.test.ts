@@ -313,6 +313,14 @@ describe("ByteVector", () => {
     });
   });
 
+  it("decodes base64 with ASCII whitespace", () => {
+    // C++: test_bytevector.cpp – TestByteVector::testBase64
+    const encoded = ByteVector.fromString(" YW55 IGN hcm5h\r\nbCBwbGVhc3VyZS4=\t");
+    expect(ByteVector.fromBase64(encoded).toString()).toBe("any carnal pleasure.");
+    expect(ByteVector.fromBase64(ByteVector.fromString(" \t\r\n")).length).toBe(0);
+    expect(ByteVector.fromBase64(ByteVector.fromString("YW55\n-IGNh")).length).toBe(0);
+  });
+
   describe("comparison", () => {
     it("should compare equal ByteVectors", () => {
       // TypeScript-only test
