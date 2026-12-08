@@ -32,6 +32,19 @@ async function openMatroskaFile(
 }
 
 describe("Matroska", () => {
+  it("uses audio defaults when the fields are absent", async () => {
+    // C++: test_matroska.cpp – TestMatroska::testPropertiesAudioDefaults
+    const data = new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "no-tags.mka")));
+    const audio = ByteVector.fromByteArray(new Uint8Array([0xe1, 0x89, 0xb5, 0x84, 0x47, 0x2c, 0x44, 0, 0x9f, 0x81, 2]));
+    const offset = ByteVector.fromByteArray(data).find(audio);
+    expect(offset).toBeGreaterThan(0);
+    data.set([0xec, 0x84, 0, 0, 0, 0, 0xec, 0x81, 0], offset + 2);
+    const file = await MatroskaFile.open(new ByteVectorStream(data));
+    expect(file.audioProperties()?.sampleRate).toBe(8000);
+    expect(file.audioProperties()?.channels).toBe(1);
+    expect(file.audioProperties()?.codecName).toBe("A_MPEG/L3");
+  });
+
   describe("Properties", () => {
     it("should read MKA properties", async () => {
       // C++: test_matroska.cpp – TestMatroska::testPropertiesMka

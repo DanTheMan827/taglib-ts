@@ -1319,6 +1319,9 @@ export class MatroskaFile extends File {
    * @param audioEl - The Audio EBML element to parse.
    */
   private async parseAudioElement(audioEl: EbmlElement): Promise<void> {
+    // Default values for an Audio element with omitted fields (RFC 9559).
+    this._properties!.setSampleRate(8000);
+    this._properties!.setChannels(1);
     const dataOffset = audioEl.offset + audioEl.headSize;
     const children = await readChildElements(this._stream, dataOffset, audioEl.dataSize);
 
