@@ -397,3 +397,9 @@ it("indexes and mutates slices independently of their original ByteVector", () =
   expect(last.toString()).toBe("78X");
   expect(original.get(9)).toBe(0x39);
 });
+
+it("decodes Base64 wrapped with ASCII space, tab, CR and LF", () => {
+  // C++: test_bytevector.cpp, Base64 whitespace case (upstream 629b707f).
+  expect(ByteVector.fromBase64(ByteVector.fromString(" S G\tV s\r\nb G 8 = \n")).toString()).toBe("Hello");
+  expect(ByteVector.fromBase64(ByteVector.fromString("SGVs\u00a0bG8=")).isEmpty).toBe(true);
+});

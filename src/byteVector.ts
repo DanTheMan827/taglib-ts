@@ -970,6 +970,9 @@ const BASE64_DECODE_TABLE: Int8Array = (() => {
  * to be a multiple of 4 and all characters to be valid base64 characters.
  */
 function base64Decode(data: Uint8Array): Uint8Array | null {
+  const isWhitespace = (byte: number) =>
+    byte === 0x20 || byte === 0x09 || byte === 0x0d || byte === 0x0a;
+  if (data.some(isWhitespace)) data = data.filter(byte => !isWhitespace(byte));
   const len = data.length;
   if (len === 0) return new Uint8Array(0);
   if (len % 4 !== 0) return null;
