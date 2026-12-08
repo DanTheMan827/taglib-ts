@@ -212,7 +212,7 @@ export async function findElement(
 
 /** Maximum element count per master and across each parsed master tree. */
 const MAX_EBML_ELEMENTS_PER_LEVEL = 50_000;
-const MAX_EBML_ELEMENT_COUNT = 50_000;
+const MAX_EBML_ELEMENT_COUNT = 1_000_000;
 
 /**
  * Shared descendant count for parsing one EBML master tree.
