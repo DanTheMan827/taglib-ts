@@ -287,8 +287,13 @@ export abstract class RiffFile extends File {
     // Walk chunks
     let pos: offset_t = 12;
     const fileLen = await this.fileLength();
+    if (!Number.isSafeInteger(fileLen) || fileLen < 0) {
+      this._valid = false;
+      return;
+    }
 
-    while (pos + 8 <= fileLen) {
+    // Check remaining space without adding a header width to the file offset.
+    while (pos >= 0 && pos <= fileLen && fileLen - pos >= 8) {
       if (this._chunks.length >= MAX_RIFF_CHUNK_COUNT) {
         this._valid = false;
         return;
@@ -304,6 +309,7 @@ export abstract class RiffFile extends File {
       if (!isValidChunkName(chunkName)) break;
 
       const declaredSize = chunkHeader.toUInt(4, this._bigEndian);
+      const available = fileLen - pos - 8;
       const dataOffset = pos + 8;
       if (this._isLongForm && this._chunks.length === 0 && chunkName === "ds64" && declaredSize >= 28) {
         const ds64 = await this.readBlock(28);
@@ -314,7 +320,6 @@ export abstract class RiffFile extends File {
       }
 
       // Clamp the decoded payload to the available bytes, before converting a long size to Number.
-      const available = fileLen - dataOffset;
       const usesLongSize = this._isLongForm && chunkName === "data"
         && declaredSize === LONG_FORM_SIZE_SENTINEL && this._dataSize64 > 0n;
       const chunkSize = usesLongSize
