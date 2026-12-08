@@ -7,6 +7,19 @@ import { ReadStyle } from "../toolkit/types.js";
 import { openTestStream, readTestDataBV } from "./testHelper.js";
 
 describe("WAV", () => {
+  it("reports unmapped INFO fields by chunk ID and removes only those fields", () => {
+    // C++: test_wav.cpp – TestWAV::testUnsupportedProperties
+    const tag = new RiffInfoTag();
+    tag.setFieldText("INAM", "Title");
+    tag.setFieldText("ITRK", "3");
+    const props = tag.properties();
+    expect(props.unsupportedData()).toEqual(["ITRK"]);
+    expect(props.get("TITLE")).toEqual(["Title"]);
+    tag.removeUnsupportedProperties(props.unsupportedData());
+    expect(tag.fieldText("ITRK")).toBe("");
+    expect(tag.fieldText("INAM")).toBe("Title");
+  });
+
   it("defaults undeclared INFO to Latin-1 and writes a UTF-8 CSET on save", async () => {
     // C++: test_wav.cpp – TestWAV::testInfoLatin1SaveAsUtf8
     const stream = new ByteVectorStream(readTestDataBV("empty.wav"));

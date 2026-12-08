@@ -11,34 +11,34 @@ import { PropertyMap } from "../toolkit/propertyMap.js";
 
 /** Maps RIFF INFO chunk IDs to canonical property names used by {@link PropertyMap}. */
 const INFO_TO_PROPERTY: ReadonlyMap<string, string> = new Map([
-  ["INAM", "TITLE"],
-  ["IART", "ARTIST"],
   ["IPRD", "ALBUM"],
+  ["IENG", "ARRANGER"],
+  ["IART", "ARTIST"],
+  ["IBSU", "ARTISTWEBPAGE"],
+  ["IBPM", "BPM"],
   ["ICMT", "COMMENT"],
-  ["IGNR", "GENRE"],
-  ["ICRD", "DATE"],
-  ["IPRT", "TRACKNUMBER"],
-  ["ITRK", "TRACKNUMBER"],
-  ["ISFT", "ENCODER"],
-  ["ISBJ", "SUBTITLE"],
+  ["IMUS", "COMPOSER"],
   ["ICOP", "COPYRIGHT"],
-  ["IENG", "ENGINEER"],
+  ["ICRD", "DATE"],
+  ["PRT1", "DISCSUBTITLE"],
+  ["ITCH", "ENCODEDBY"],
+  ["ISFT", "ENCODING"],
+  ["IDIT", "ENCODINGTIME"],
+  ["IGNR", "GENRE"],
+  ["ISRC", "ISRC"],
+  ["IPUB", "LABEL"],
+  ["ILNG", "LANGUAGE"],
+  ["IWRI", "LYRICIST"],
+  ["IMED", "MEDIA"],
+  ["ISTR", "PERFORMER"],
+  ["ICNT", "RELEASECOUNTRY"],
+  ["IEDT", "REMIXER"],
+  ["INAM", "TITLE"],
+  ["IPRT", "TRACKNUMBER"],
 ]);
 
-/** Maps canonical property names to the preferred RIFF INFO chunk IDs used when writing. */
-const PROPERTY_TO_INFO: ReadonlyMap<string, string> = new Map([
-  ["TITLE", "INAM"],
-  ["ARTIST", "IART"],
-  ["ALBUM", "IPRD"],
-  ["COMMENT", "ICMT"],
-  ["GENRE", "IGNR"],
-  ["DATE", "ICRD"],
-  ["TRACKNUMBER", "IPRT"],
-  ["ENCODER", "ISFT"],
-  ["SUBTITLE", "ISBJ"],
-  ["COPYRIGHT", "ICOP"],
-  ["ENGINEER", "IENG"],
-]);
+/** Reverse mapping from a canonical property to its INFO chunk ID. */
+const PROPERTY_TO_INFO = new Map([...INFO_TO_PROPERTY].map(([id, key]) => [key, id]));
 
 // =============================================================================
 // RiffInfoTag
@@ -159,21 +159,18 @@ export class RiffInfoTag extends Tag {
   }
 
   /**
-   * Track number (`IPRT` preferred, falls back to `ITRK`).
+   * Track number from `IPRT`.
    * @returns The track number, or `0` if absent or unparseable.
    */
   get track(): number {
-    const iprt = this.fieldText("IPRT");
-    if (iprt !== "") return parseInt(iprt, 10) || 0;
-    return parseInt(this.fieldText("ITRK"), 10) || 0;
+    return parseInt(this.fieldText("IPRT"), 10) || 0;
   }
   /**
-   * Sets the track number (`IPRT`); also removes any `ITRK` value.
+   * Sets the track number (`IPRT`).
    * @param v - New track number; pass `0` to remove.
    */
   set track(v: number) {
     this.setFieldText("IPRT", v > 0 ? String(v) : "");
-    this.removeField("ITRK");
   }
 
   // ---------------------------------------------------------------------------
@@ -278,16 +275,17 @@ export class RiffInfoTag extends Tag {
     for (const [id, value] of this._fields) {
       const propName = INFO_TO_PROPERTY.get(id);
       if (propName) {
-        // ITRK and IPRT both map to TRACKNUMBER; merge if both present
-        if (map.contains(propName)) {
-          continue;
-        }
-        map.replace(propName, [value]);
+        map.insert(propName, [value]);
       } else {
         map.addUnsupportedData(id);
       }
     }
     return map;
+  }
+
+  /** Remove explicitly selected unrecognized INFO fields by their FourCCs. */
+  override removeUnsupportedProperties(ids: string[]): void {
+    for (const id of ids) this.removeField(id);
   }
 
   /**
@@ -303,10 +301,6 @@ export class RiffInfoTag extends Tag {
       const infoId = PROPERTY_TO_INFO.get(key);
       if (infoId) {
         this._fields.delete(infoId);
-        // Also clear ITRK when writing TRACKNUMBER
-        if (key === "TRACKNUMBER") {
-          this._fields.delete("ITRK");
-        }
       }
     }
 
