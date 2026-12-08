@@ -1303,6 +1303,8 @@ export class MatroskaFile extends File {
       if (child.id === EbmlId.CodecID) {
         codecId = await readStringValue(this._stream, child);
       } else if (child.id === EbmlId.Audio) {
+        frequency = 8000;
+        channels = 1;
         const fields = await readChildElements(
           this._stream, child.offset + child.headSize, child.dataSize, budget,
         );

@@ -1361,3 +1361,14 @@ describe("Matroska AvoidInsert placement", () => {
     expect(reopened.tag()!.attachedFiles[0].data.data).toEqual(new Uint8Array(4096).fill(0x61));
   });
 });
+
+it("applies Matroska Audio defaults when sample rate and channels are omitted", async () => {
+  // C++: TestMatroska::testPropertiesAudioDefaults (upstream d1bd220c).
+  const data = readTestDataBV("no-tags.mka");
+  const header = new ByteVector(Uint8Array.of(0xe1,0x89,0xb5,0x84,0x47,0x2c,0x44,0,0x9f,0x81,2));
+  const offset = data.find(header);
+  expect(offset).toBeGreaterThan(0);
+  data.data.set(Uint8Array.of(0xec,0x84,0,0,0,0,0xec,0x81,0), offset + 2);
+  const file = await MatroskaFile.open(new ByteVectorStream(data));
+  expect(file.audioProperties()).toMatchObject({sampleRate:8000,channels:1,codecName:"A_MPEG/L3"});
+});
