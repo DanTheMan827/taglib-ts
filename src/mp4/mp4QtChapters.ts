@@ -559,6 +559,8 @@ async function resolveSampleOffsets(
 ): Promise<number[]> {
   const chunkOffsets = await readStco(stream, chapterTrak);
   if (chunkOffsets.length === 0) return [];
+  // Bound chapter offsets by the number of samples the file can describe.
+  if (sizeInfo.sampleCount === 0 || sizeInfo.sampleCount > Math.floor((await stream.length()) / 4)) return [];
 
   interface StscEntry { firstChunk: number; samplesPerChunk: number }
   const stscEntries: StscEntry[] = [];
@@ -589,6 +591,10 @@ async function resolveSampleOffsets(
       if (e.firstChunk <= chunkNum) samplesInChunk = e.samplesPerChunk;
       else break;
     }
+
+    const remainingSamples = sizeInfo.sampleCount - sampleIndex;
+    if (remainingSamples === 0) break;
+    samplesInChunk = Math.min(samplesInChunk, remainingSamples);
 
     let offsetInChunk = 0;
     for (let s = 0; s < samplesInChunk; s++) {
