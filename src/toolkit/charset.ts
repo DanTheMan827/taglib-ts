@@ -215,7 +215,14 @@ export function decode(data: ByteVector, type: CodePage): string {
  */
 export function encode(value: string, type: CodePage): ByteVector {
   if (type === CodePage.UTF8) return ByteVector.fromString(value, StringType.UTF8);
-  if (type === CodePage.Latin1) return ByteVector.fromString(value, StringType.Latin1);
+  if (type === CodePage.Latin1) {
+    const bytes = new Uint8Array(value.length);
+    for (let i = 0; i < value.length; ++i) {
+      const code = value.charCodeAt(i);
+      bytes[i] = code < 256 ? code : 0x3f;
+    }
+    return new ByteVector(bytes, false);
+  }
   const table = getTable(type);
   if (!table) return new ByteVector();
   const bytes = new Uint8Array(value.length);

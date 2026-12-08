@@ -116,3 +116,12 @@ describe("ID3v1 code pages", () => {
     expect(encode("漢", CodePage.Windows1252).data).toEqual(Uint8Array.of(0x3f));
   });
 });
+
+it("substitutes question marks for text Latin1 cannot represent", () => {
+  // C++: TestID3v1::testRenderLatin1Substitutes, test_id3v1.cpp (upstream 66a523d6).
+  const expected = Uint8Array.of(65, 32, 63, 32, 66);
+  expect(encode("A Я B", CodePage.Latin1).data).toEqual(expected);
+  const fresh = new ID3v1Tag();
+  fresh.artist = "A Я B";
+  expect(fresh.render().mid(33, 5).data).toEqual(expected);
+});
