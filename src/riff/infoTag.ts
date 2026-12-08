@@ -17,7 +17,6 @@ const INFO_TO_PROPERTY: ReadonlyMap<string, string> = new Map([
   ["IGNR", "GENRE"],
   ["ICRD", "DATE"],
   ["IPRT", "TRACKNUMBER"],
-  ["ITRK", "TRACKNUMBER"],
   ["ISFT", "ENCODER"],
   ["ISBJ", "SUBTITLE"],
   ["ICOP", "COPYRIGHT"],
@@ -257,16 +256,17 @@ export class RiffInfoTag extends Tag {
     for (const [id, value] of this._fields) {
       const propName = INFO_TO_PROPERTY.get(id);
       if (propName) {
-        // ITRK and IPRT both map to TRACKNUMBER; merge if both present
-        if (map.contains(propName)) {
-          continue;
-        }
-        map.replace(propName, [value]);
+        map.insert(propName, [value]);
       } else {
         map.addUnsupportedData(id);
       }
     }
     return map;
+  }
+
+  /** Remove unsupported INFO fields using their original four-character IDs. */
+  override removeUnsupportedProperties(properties: string[]): void {
+    for (const id of properties) this.removeField(id);
   }
 
   /**
@@ -282,10 +282,6 @@ export class RiffInfoTag extends Tag {
       const infoId = PROPERTY_TO_INFO.get(key);
       if (infoId) {
         this._fields.delete(infoId);
-        // Also clear ITRK when writing TRACKNUMBER
-        if (key === "TRACKNUMBER") {
-          this._fields.delete("ITRK");
-        }
       }
     }
 
