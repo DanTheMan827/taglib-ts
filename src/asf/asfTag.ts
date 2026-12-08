@@ -139,7 +139,7 @@ function attributeFromString(value: string, type: AsfAttributeType): AsfAttribut
     case AsfAttributeType.QWordType:
       return AsfAttribute.fromULongLong(parseUnsignedAttribute(value));
     case AsfAttributeType.BoolType:
-      return AsfAttribute.fromBool(value !== "" && value !== "0" && value.toUpperCase() !== "TRUE");
+      return AsfAttribute.fromBool(value !== "" && value !== "0" && value.toUpperCase() !== "FALSE");
     case AsfAttributeType.GuidType: {
       const hex = value.replace(/[^0-9a-f]/gi, "");
       const bytes = hex.length === 32

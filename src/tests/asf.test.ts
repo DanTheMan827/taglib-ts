@@ -269,6 +269,20 @@ describe("ASF", () => {
     expect(actualTypes).toEqual(expectedTypes);
   });
 
+  it.each([["TrUe", "1"], ["FaLsE", "0"], ["0", "0"], ["1", "1"]])(
+    "round-trips %s as ASF BoolType value %s", async (value, expected) => {
+      // C++: ASF::Tag::setProperties() in asftag.cpp (upstream 2c3d1e14).
+      const { file, stream } = await openAsfFileCopy("silence-1.wma");
+      const map = new PropertyMap();
+      map.replace("ISVBR", [value]);
+      expect(file.setProperties(map).size).toBe(0);
+      expect(await file.save()).toBe(true);
+      await stream.seek(0);
+      const reopened = await AsfFile.open(stream);
+      expect(reopened.properties().get("ISVBR")).toEqual([expected]);
+    },
+  );
+
   it("reads named, numeric, and GUID properties from a real WMA with duplicate attributes", async () => {
     // C++: test_asf.cpp – TestASF::testPropertiesRealFile
     const file = await openAsfFile("real_example.wma");
