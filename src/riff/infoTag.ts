@@ -9,6 +9,9 @@ import { CodePage, decode, encode, type MetadataStringHandler, typeForCodePage }
 // Chunk ID ↔ property name mapping
 // =============================================================================
 
+/** Validate UTF-8 before applying the caller's advisory code page. */
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+
 /** Maps RIFF INFO chunk IDs to canonical property names used by {@link PropertyMap}. */
 const INFO_TO_PROPERTY: ReadonlyMap<string, string> = new Map([
   ["INAM", "TITLE"],
@@ -195,6 +198,7 @@ export class RiffInfoTag extends Tag {
   static readFrom(data: ByteVector, codePage = 0): RiffInfoTag {
     const tag = new RiffInfoTag();
     const charset = typeForCodePage(codePage || this.codePageAssumed) ?? CodePage.Latin1;
+    const assumedUtf8 = codePage === 0 && this.codePageAssumed === CodePage.UTF8;
     let pos = 0;
 
     while (pos + 8 <= data.length) {
@@ -207,7 +211,19 @@ export class RiffInfoTag extends Tag {
       if (pos + size > data.length) break;
 
       const raw = data.mid(pos, size);
-      const value = this.stringHandler ? this.stringHandler.parse(raw) : decode(raw, charset);
+      let value: string;
+      if (this.stringHandler) {
+        value = this.stringHandler.parse(raw);
+      } else if (charset === CodePage.UTF8) {
+        try {
+          strictUtf8.decode(raw.data);
+          value = decode(raw, charset);
+        } catch {
+          value = assumedUtf8 ? decode(raw, CodePage.Latin1) : "";
+        }
+      } else {
+        value = decode(raw, charset);
+      }
       if (value !== "") {
         tag._fields.set(id.toUpperCase(), value);
       }

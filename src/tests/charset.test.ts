@@ -125,3 +125,17 @@ it("substitutes question marks for text Latin1 cannot represent", () => {
   fresh.artist = "A Я B";
   expect(fresh.render().mid(33, 5).data).toEqual(expected);
 });
+
+it("falls back per field only for assumed UTF-8", async () => {
+  // C++: TestWAV::testInfoAssumedUtf8FallsBackToLatin1 (upstream 3bce7df0).
+  const saved = RiffInfoTag.assumedCodePage();
+  const title = [0xa9, 0x20, 0x32, 0x30, 0x31, 0x39, 0x20, 0x42, 0x4f, 0x4f, 0x4d];
+  try {
+    RiffInfoTag.setAssumedCodePage(CodePage.UTF8);
+    expect((await WavFile.open(await wavWithTitle(title, []))).infoTag.title).toBe("© 2019 BOOM");
+    expect((await WavFile.open(await wavWithTitle([0xc3, 0xa9], []))).infoTag.title).toBe("é");
+    expect((await WavFile.open(await wavWithTitle(title, [[0xe9, 0xfd]]))).infoTag.title).toBe("");
+  } finally {
+    RiffInfoTag.setAssumedCodePage(saved);
+  }
+});
