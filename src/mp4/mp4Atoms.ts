@@ -18,7 +18,7 @@ const META_CHILDREN_NAMES = new Set(["hdlr", "ilst", "mhdr", "ctry", "lang"]);
 /** Maximum allowed MP4 atom nesting depth (mirrors C++ MAX_MP4_ATOM_DEPTH). */
 const MAX_MP4_ATOM_DEPTH = 64;
 
-/** Maximum number of sibling atoms allowed at the top level (mirrors C++ MAX_MP4_ATOM_COUNT_PER_LEVEL). */
+/** Maximum number of sibling atoms allowed per container. */
 const MAX_MP4_ATOM_COUNT_PER_LEVEL = 50000;
 
 // ---------------------------------------------------------------------------
@@ -102,6 +102,12 @@ export class Mp4Atom {
       }
 
       while ((await stream.tell()) < atom.offset + atom.length) {
+        if (atom.children.length >= MAX_MP4_ATOM_COUNT_PER_LEVEL) {
+          atom.children = [];
+          atom.length = 0;
+          await stream.seek(0, Position.End);
+          return atom;
+        }
         const child = await Mp4Atom.parse(stream, depth + 1);
         atom.children.push(child);
         if (child.length === 0) return atom;
