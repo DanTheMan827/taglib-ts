@@ -4,6 +4,7 @@ import { AsfFile } from "../asf/asfFile.js";
 import { AsfPicture, AsfPictureType } from "../asf/asfPicture.js";
 import { ByteVector } from "../byteVector.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
+import { PropertyMap } from "../toolkit/propertyMap.js";
 import { ReadStyle } from "../toolkit/types.js";
 import { openTestStream, readTestDataBV } from "./testHelper.js";
 
@@ -237,6 +238,41 @@ describe("ASF", () => {
     expect(f.tag()!.attribute("WM/PartOfSet").length).toBe(1);
     expect(f.tag()!.attribute("WM/PartOfSet")[0].toString()).toBe("3");
     expect(tags2.get("DISCNUMBER")).toEqual(["3"]);
+  });
+
+  it("keeps the first value of ASF content description fields", async () => {
+    // C++: test_asf.cpp – TestASF::testPropertiesMultipleValues
+    for (const key of ["TITLE", "ARTIST", "COMMENT", "COPYRIGHT"]) {
+      const { file, stream } = await openAsfFileCopy("silence-1.wma");
+      const props = new PropertyMap();
+      props.replace(key, ["Alice", "Bob", "Carol"]);
+      props.replace("ALBUM", ["First", "Second"]);
+      expect(file.setProperties(props).get(key)).toEqual(["Bob", "Carol"]);
+      expect(await file.save()).toBe(true);
+      await stream.seek(0);
+      const reopened = await AsfFile.open(stream);
+      expect(reopened.properties().get(key)).toEqual(["Alice"]);
+      expect(new Set(reopened.properties().get("ALBUM"))).toEqual(new Set(["First", "Second"]));
+    }
+  });
+
+  it("reads shared and POPULARIMETER ratings and preserves the storage convention", async () => {
+    // C++: test_asf.cpp – TestASF::testRating
+    const { file } = await openAsfFileCopy("silence-1.wma");
+    const tag = file.tag()!;
+    tag.setAttribute("WM/SharedUserRating", AsfAttribute.fromUInt(75));
+    tag.setAttribute("POPULARIMETER", AsfAttribute.fromString("player@example.com|128|0"));
+    expect(file.properties().get("RATING")).toEqual(["75"]);
+    tag.removeItem("WM/SharedUserRating");
+    const props = file.properties();
+    expect(props.get("RATING")).toEqual(["128"]);
+    props.replace("RATING", ["200"]);
+    file.setProperties(props);
+    expect(tag.attribute("POPULARIMETER")[0]?.toString()).toBe("player@example.com|200|0");
+    tag.setAttribute("WM/SharedUserRating", AsfAttribute.fromUInt(99));
+    file.setProperties(new PropertyMap());
+    expect(tag.contains("WM/SharedUserRating")).toBe(false);
+    expect(tag.contains("POPULARIMETER")).toBe(false);
   });
 
   it("should handle repeated save", async () => {
