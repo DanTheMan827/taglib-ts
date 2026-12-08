@@ -512,14 +512,15 @@ export class AsfFile extends File {
     this._properties = new AsfProperties();
 
     const headerSizeResult = await readQWORD(this);
-    if (!headerSizeResult.ok) {
+    if (!headerSizeResult.ok || headerSizeResult.value < 30n ||
+      headerSizeResult.value > BigInt(await this.fileLength())) {
       this._valid = false;
       return;
     }
     this._headerSize = headerSizeResult.value;
 
     const numObjectsResult = await readDWORD(this);
-    if (!numObjectsResult.ok) {
+    if (!numObjectsResult.ok || numObjectsResult.value > 50_000) {
       this._valid = false;
       return;
     }
