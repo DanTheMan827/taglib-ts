@@ -198,7 +198,7 @@ export class RiffInfoTag extends Tag {
       const size = data.toUInt(pos, false);
       pos += 4;
 
-      if (pos + size > data.length) break;
+      if (size > data.length - pos) break;
 
       // Read null-terminated string
       let strLen = size;
@@ -211,8 +211,7 @@ export class RiffInfoTag extends Tag {
       const raw = data.mid(pos, strLen);
       let charset = codePage;
       if (utf8Check) {
-        try { utf8Check.decode(raw.data); }
-        catch { charset = LATIN1_CODE_PAGE; }
+        try { utf8Check.decode(raw.data); } catch { charset = LATIN1_CODE_PAGE; }
       }
       const value = RiffInfoTag.stringHandler?.parse(data.mid(pos, size)) ?? decodeCharset(raw, charset);
       if (value !== "") {

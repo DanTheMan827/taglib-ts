@@ -1425,6 +1425,14 @@ describe("ID3v2", () => {
       expect(tag.render().find(ByteVector.fromString("bad!"))).toBe(-1);
     });
 
+    it("decodes the updated upstream compressed picture fixture byte for byte", async () => {
+      const file = await MpegFile.open(openTestStream("compressed_id3_frame.mp3"), false);
+      const frame = file.id3v2Tag()!.frameListByFrameId("APIC")[0] as AttachedPictureFrame;
+      expect(frame.picture.length).toBe(86414);
+      expect(createHash("sha256").update(frame.picture.data).digest("hex"))
+        .toBe("bbeea61f93147cd8c0a8ba74b821fc54a868b9f4bd1c0775e27aba1e110a8a3f");
+    });
+
     it("decodes the compressed APIC despite an inaccurate size hint", async () => {
       // C++: test_id3v2.cpp – TestID3v2::testCompressedFrameWithBrokenLength
       const stream = openTestStream("compressed_id3_frame_invalid.mp3");

@@ -184,7 +184,7 @@ export class MatroskaFile extends File {
 
   /** Load attachments omitted by an opt-in deferred open. Call before reading or editing attachedFiles. */
   async loadAttachments(): Promise<void> {
-    if (this._attachmentRead) return this._attachmentRead;
+    if (this._attachmentRead) return await this._attachmentRead;
     const el = this._deferredAttachments;
     if (!el || !this._tag) return;
     this._deferredAttachments = null;
@@ -239,11 +239,11 @@ export class MatroskaFile extends File {
 
     switch (writeStyle) {
       case MatroskaWriteStyle.DoNotShrink:
-        return this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, true);
+        return await this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, true);
       case MatroskaWriteStyle.AvoidInsert:
-        return this.saveAvoidInsert(newTagsData, newAttachmentsData, newChaptersData);
+        return await this.saveAvoidInsert(newTagsData, newAttachmentsData, newChaptersData);
       default: // Compact
-        return this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, false);
+        return await this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, false);
     }
   }
 

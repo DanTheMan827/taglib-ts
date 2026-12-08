@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ApeTag } from "../ape/apeTag.js";
+import { decodeCharset, encodeCharset } from "../toolkit/charset.js";
 import { RiffInfoTag } from "../riff/infoTag.js";
 import { WavFile } from "../riff/wav/wavFile.js";
 import { ByteVector, StringType } from "../byteVector.js";
@@ -53,6 +54,93 @@ describe("WAV", () => {
     } finally {
       RiffInfoTag.assumedCodePage = initial;
     }
+  });
+
+  it("uses an assumed WAV INFO encoding only when CSET does not declare one", () => {
+    // C++: testInfoAssumedCodePageDefaultIsLatin1, testInfoAssumedCodePageAcceptsUtf8,
+    // testInfoAssumedCodePageWindows1252, testInfoAssumedCodePageOnlyWhenUndeclared,
+    // testInfoAssumedCodePageRejectsUnsupported, testInfoUserHandlerBeatsCodePage,
+    // testInfoCodePageReturnsWithoutUserHandler
+    const oldPage = RiffInfoTag.assumedCodePage;
+    const oldHandler = RiffInfoTag.stringHandler;
+    const field = (text: ByteVector): ByteVector => {
+      const raw = ByteVector.fromString("IART");
+      raw.append(ByteVector.fromUInt(text.length, false));
+      raw.append(text);
+      return raw;
+    };
+    const utf8 = field(ByteVector.fromString("Café"));
+    const legacy = field(new ByteVector(Uint8Array.of(0x41, 0x20, 0x80, 0x20, 0x42)));
+    try {
+      RiffInfoTag.assumedCodePage = 0;
+      expect(RiffInfoTag.readFrom(utf8).artist).toBe("CafÃ©");
+      RiffInfoTag.assumedCodePage = 65001;
+      expect(RiffInfoTag.readFrom(utf8).artist).toBe("Café");
+      expect(RiffInfoTag.readFrom(legacy, 1252).artist).toBe("A € B");
+      expect(RiffInfoTag.readFrom(legacy, 65535).artist).toBe("A \u0080 B");
+      RiffInfoTag.assumedCodePage = 1252;
+      RiffInfoTag.assumedCodePage = 932;
+      expect(RiffInfoTag.assumedCodePage).toBe(1252);
+      expect(RiffInfoTag.readFrom(legacy).artist).toBe("A € B");
+      RiffInfoTag.stringHandler = {
+        parse: () => "from the handler",
+        render: () => ByteVector.fromString("from the handler"),
+      };
+      const handled = RiffInfoTag.readFrom(legacy, 1252);
+      expect(handled.artist).toBe("from the handler");
+      expect(handled.render().toString()).toContain("from the handler");
+      RiffInfoTag.stringHandler = undefined;
+      expect(RiffInfoTag.readFrom(legacy, 1252).artist).toBe("A € B");
+    } finally {
+      RiffInfoTag.assumedCodePage = oldPage;
+      RiffInfoTag.stringHandler = oldHandler;
+    }
+  });
+
+  it("stops legacy text at NUL and round-trips UTF-8 without substitution", () => {
+    // C++: TestWAV::testCharsetDecodeStopsAtNul, testCharsetEncodeIsUtf8Only
+    expect(decodeCharset(new ByteVector(Uint8Array.of(0x41, 0, 0x42)), 1251)).toBe("A");
+    expect(decodeCharset(new ByteVector(Uint8Array.of(0, 0x41)), 1251)).toBe("");
+    expect(encodeCharset("你", 65001).data).toEqual(Uint8Array.of(0xe4, 0xbd, 0xa0));
+    const text = "ЖҐאإก₧";
+    expect(decodeCharset(encodeCharset(text, 65001), 65001)).toBe(text);
+  });
+
+  it("preserves updates to unrelated WAV chunks while growing and shrinking DISP", async () => {
+    // C++: TestWAV::testDISPChunkGrow, testDISPChunkShrink, testDISPChunkUntouchedOnSave,
+    // testDISPChunkWithOtherTags
+    const stream = openTestStream("empty.wav");
+    const text = (str: string): ByteVector => {
+      const raw = ByteVector.fromUInt(1, false);
+      raw.append(ByteVector.fromString(str + "\0"));
+      return raw;
+    };
+    let file = await WavFile.open(stream);
+    file.dispData = [text("Original")];
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    file.bextData = ByteVector.fromString("bext data");
+    file.dispData = [text("First"), text("Second"), text("Third")];
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    expect(file.dispData.map(data => data.mid(4).toString())).toEqual(["First\0", "Second\0", "Third\0"]);
+    file.id3v2Tag!.title = "ID3v2 Title";
+    file.infoTag.title = "INFO Title";
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    expect(file.dispData).toHaveLength(3);
+    file.dispData = [text("Kept")];
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    expect(file.dispData.map(data => data.mid(4).toString())).toEqual(["Kept\0"]);
+    expect(file.bextData.toString()).toBe("bext data");
+    expect(file.id3v2Tag?.title).toBe("ID3v2 Title");
+    expect(file.infoTag.title).toBe("INFO Title");
+    file.dispData = [];
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    expect(file.hasDispData).toBe(false);
+    expect(file.infoTag.title).toBe("INFO Title");
   });
 
   it("writes RF64 tags without overwriting the size sentinel", async () => {
@@ -430,7 +518,7 @@ describe("WAV", () => {
     expect(f.hasId3v2Tag).toBe(false);
   });
 
-  it.each(["trailing APE tag", "oversized data chunk"])("saves readable WAV tags with a %s", async (fixture) => {
+  it.each(["trailing APE tag", "oversized data chunk"])("saves readable WAV tags with a %s", async fixture => {
     // C++: TestWAV::testTrailingAPETagIsNotAChunk, testSaveAfterOversizedDataChunk
     const original = readTestDataBV("empty.wav");
     const source = new ByteVector(original.data);

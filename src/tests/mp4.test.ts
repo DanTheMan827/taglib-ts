@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { Mp4File } from "../mp4/mp4File.js";
 import { Mp4Codec } from "../mp4/mp4Properties.js";
@@ -805,6 +806,53 @@ describe("MP4", () => {
     expect(afterBytes.length).toBe(originalAudioMdat.length);
     for (let i = 0; i < originalAudioMdat.length; i++) {
       expect(afterBytes.get(i)).toBe(originalAudioMdat.get(i));
+    }
+  });
+
+  it("writes a QuickTime empty edit before a nonzero first chapter", async () => {
+    // C++: test_mp4.cpp – TestMP4::testQTChapterListNonZeroFirstChapterEditList
+    const { Mp4Atoms } = await import("../mp4/mp4Atoms.js");
+    const stream = openMutableMp4Stream("no-tags.m4a");
+    for (const [start, digest] of [
+      [1000, "dea5c94eba674d3c450096a13fb5fa284da5aee63e06b216ed5785619d807a3e"],
+      [0, "90ba3ba7747dd10e9de0ca246f0a9fbdbeb30e21a280c5db6524c5eaca9acd57"],
+    ] as const) {
+      const file = await Mp4File.open(stream);
+      const chapters = [{ title: "One", startTime: start }, { title: "Two", startTime: 2000 }];
+      file.setQtChapters(chapters);
+      expect(await file.save()).toBe(true);
+      expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(digest);
+      const moov = (await Mp4Atoms.create(stream)).find("moov")!;
+      const mvhd = moov.find("mvhd")!;
+      await stream.seek(mvhd.offset);
+      const movie = await stream.readBlock(mvhd.length);
+      const movieTimescale = movie.toUInt(20);
+      const movieDuration = movie.toUInt(24);
+      let found = false;
+      for (const track of moov.findAll("trak")) {
+        const handler = track.find("mdia", "hdlr");
+        if (!handler) continue;
+        await stream.seek(handler.offset + 16);
+        if ((await stream.readBlock(4)).toString() !== "text") continue;
+        const mdhd = track.find("mdia", "mdhd")!;
+        await stream.seek(mdhd.offset + 20);
+        const mediaTimescale = (await stream.readBlock(4)).toUInt();
+        const edits = track.find("edts")!;
+        await stream.seek(edits.offset);
+        const bytes = await stream.readBlock(edits.length);
+        expect(bytes.mid(12, 4).toString()).toBe("elst");
+        expect(bytes.toUInt(20)).toBe(start ? 2 : 1);
+        expect(bytes.toUInt(24)).toBe(start ? movieTimescale : movieDuration);
+        expect(bytes.toInt(28)).toBe(start ? -1 : 0);
+        if (start) {
+          expect(bytes.toUInt(36)).toBe(movieDuration - movieTimescale);
+          expect(bytes.toInt(40)).toBe(mediaTimescale);
+        }
+        found = true;
+        break;
+      }
+      expect(found).toBe(true);
+      expect(await (await Mp4File.open(stream)).qtChapters()).toEqual(chapters);
     }
   });
 

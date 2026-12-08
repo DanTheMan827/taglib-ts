@@ -60,7 +60,8 @@ Use `FileRef` when you need direct access to tags, audio properties, or
 format-specific metadata.
 
 ```ts
-import { FileRef, ByteVectorStream } from '@dantheman827/taglib-ts';
+import { FileRef } from '@dantheman827/taglib-ts/fileRef.js';
+import { ByteVectorStream } from '@dantheman827/taglib-ts/toolkit/byteVectorStream.js';
 
 const ref = await FileRef.fromBlob(blob, 'track.mp3');
 
@@ -298,7 +299,8 @@ system access — audio data is passed in as a `Uint8Array` and the (possibly
 modified) bytes are returned as a `Uint8Array`.
 
 ```ts
-import { ByteVectorStream, FileRef } from '@dantheman827/taglib-ts';
+import { FileRef } from '@dantheman827/taglib-ts/fileRef.js';
+import { ByteVectorStream } from '@dantheman827/taglib-ts/toolkit/byteVectorStream.js';
 
 const stream = new ByteVectorStream(myUint8Array);
 const ref = await FileRef.open(stream);
@@ -309,7 +311,9 @@ To batch writes against a writable random-access stream, wrap it in a
 `commit()` to apply those edits to the backing stream.
 
 ```ts
-import { ByteVectorStream, DeferredWriteStream, Mp4File } from '@dantheman827/taglib-ts';
+import { Mp4File } from '@dantheman827/taglib-ts/mp4/mp4File.js';
+import { ByteVectorStream } from '@dantheman827/taglib-ts/toolkit/byteVectorStream.js';
+import { DeferredWriteStream } from '@dantheman827/taglib-ts/toolkit/deferredWriteStream.js';
 
 const backing = new ByteVectorStream(myMp4Bytes);
 const edits = new DeferredWriteStream(backing);

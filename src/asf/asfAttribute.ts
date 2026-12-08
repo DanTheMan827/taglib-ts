@@ -230,8 +230,8 @@ export class AsfAttribute {
     }
     const numericWidth = this._type === AsfAttributeType.WordType ? 2
       : this._type === AsfAttributeType.QWordType ? 8
-      : this._type === AsfAttributeType.DWordType ? 4
-      : this._type === AsfAttributeType.BoolType ? (kind === 0 ? 4 : 2) : 0;
+        : this._type === AsfAttributeType.DWordType ? 4
+          : this._type === AsfAttributeType.BoolType ? (kind === 0 ? 4 : 2) : 0;
     if (size < numericWidth) { await file.seek(valueEnd); return ""; }
 
     switch (this._type) {

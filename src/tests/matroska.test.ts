@@ -130,7 +130,7 @@ describe("Matroska", () => {
       payloadReads = 0;
       override async readBlock(length: number): Promise<ByteVector> {
         if (length === cover.length) this.payloadReads++;
-        return super.readBlock(length);
+        return await super.readBlock(length);
       }
     }
     const counted = new CountingStream(stream.data());

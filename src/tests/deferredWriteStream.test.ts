@@ -23,7 +23,7 @@ function pattern(size: number, seed = 0x13579bdf): ByteVector {
 /** Read a stream from start to finish. */
 async function all(stream: IOStream): Promise<ByteVector> {
   await stream.seek(0);
-  return stream.readBlock(await stream.length());
+  return await stream.readBlock(await stream.length());
 }
 
 /** Count actual underlying byte writes. */

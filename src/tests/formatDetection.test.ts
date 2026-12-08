@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { defaultFileExtensions, detectByContent, detectByExtension } from "../formatDetection.js";
-import { openTestStream } from "./testHelper.js";
+import { ByteVector, StringType } from "../byteVector.js";
+import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
+import { openTestStream, readTestDataBV } from "./testHelper.js";
 
 describe("Format Detection", () => {
   describe("detectByExtension", () => {
@@ -97,6 +99,20 @@ describe("Format Detection", () => {
       // TypeScript-only test
       const stream = openTestStream("empty.wav");
       expect(await detectByContent(stream)).toBe("wav");
+    });
+
+    it("recognizes RF64 and BW64 but not an unknown RIFF magic", async () => {
+      // C++: test_wav.cpp – TestWAV::testRF64IsSupported
+      for (const [magic, expected] of [["RF64", "wav"], ["BW64", "wav"], ["XX64", null]] as const) {
+        const bytes = readTestDataBV("rf64.wav");
+        bytes.data.set(ByteVector.fromString(magic, StringType.Latin1).data);
+        expect(await detectByContent(new ByteVectorStream(bytes))).toBe(expected);
+      }
+    });
+
+    it("detects the real-world WMA fixture without trusting the extension", async () => {
+      // C++: test_fileref.cpp – TestFileRef::testRealExampleWma
+      expect(await detectByContent(openTestStream("real_example.wma"))).toBe("asf");
     });
 
     it("should detect AIFF by content", async () => {

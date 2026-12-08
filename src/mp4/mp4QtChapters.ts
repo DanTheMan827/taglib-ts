@@ -728,7 +728,6 @@ async function removeQTChapterTrack(
   atoms: Mp4Atoms,
   moov: Mp4Atom,
   chapterTrak: Mp4Atom,
-  audioTrak: Mp4Atom,
 ): Promise<void> {
   // Identify the chapter mdat BEFORE removal (while stco is still valid).
   let chapterMdatOffset: offset_t = -1;
@@ -914,7 +913,7 @@ export class QtChapters extends Mp4ChapterHolder {
     // Phase 2: Remove existing chapter data (if any)
     const existingChapter = await findChapterTrak(stream, atoms, audio.trak);
     if (existingChapter) {
-      await removeQTChapterTrack(stream, atoms, moov, existingChapter, audio.trak);
+      await removeQTChapterTrack(stream, atoms, moov, existingChapter);
 
       // Re-parse after cleanup
       atoms = await parseAtoms(stream);
@@ -1014,7 +1013,7 @@ export class QtChapters extends Mp4ChapterHolder {
     const moov = atoms.find("moov");
     if (!moov) return false;
 
-    await removeQTChapterTrack(stream, atoms, moov, chapterTrak, audio.trak);
+    await removeQTChapterTrack(stream, atoms, moov, chapterTrak);
     return true;
   }
 }

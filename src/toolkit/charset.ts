@@ -30,8 +30,7 @@ export function decodeCharset(data: ByteVector, codePage: number): string {
   const nul = data.data.indexOf(0);
   const bytes = nul < 0 ? data : data.mid(0, nul);
   if (codePage === UTF8_CODE_PAGE) {
-    try { return strictUtf8.decode(bytes.data); }
-    catch { return ""; }
+    try { return strictUtf8.decode(bytes.data); } catch { return ""; }
   }
   const table = charsetTables.get(codePage);
   if (!table) return "";
