@@ -1544,3 +1544,19 @@ describe("ID3v2 properties spread over frames", () => {
     expect(tag.properties().get("COMMENT")).toEqual(["first", "second"]);
   });
 });
+
+it.each([255, 256, 300])("renders at most 255 %i ID3v2 chapter references", (count) => {
+  // C++: TestID3v2::testRenderTableOfContentsFrameWithManyChildren (upstream 747c6ca1).
+  const frame = new TableOfContentsFrame(ByteVector.fromString("T"));
+  frame.elementId = ByteVector.fromString("T");
+  for (let i = 0; i < count; i++) frame.addChildElement(ByteVector.fromString(`C${i}`));
+  const title = new TextIdentificationFrame(ByteVector.fromString("TIT2"), StringType.Latin1);
+  title.text = "TC1";
+  frame.addEmbeddedFrame(title);
+  const result = Id3v2FrameFactory.instance.createFrame(frame.render(4), new Id3v2Header());
+  const parsed = result.frame as TableOfContentsFrame;
+  expect(parsed.childElements).toHaveLength(255);
+  expect(parsed.childElements[254].toString()).toBe("C254");
+  expect(parsed.embeddedFrameList).toHaveLength(1);
+  expect(parsed.embeddedFrameList[0].header.frameId.toString()).toBe("TIT2");
+});
