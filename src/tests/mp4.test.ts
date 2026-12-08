@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { Mp4Item } from "../mp4/mp4Tag.js";
 import { Mp4File } from "../mp4/mp4File.js";
 import type { Mp4Chapter } from "../mp4/mp4Chapter.js";
 import { Mp4ChapterHolder, chaptersEqual } from "../mp4/mp4Chapter.js";
@@ -39,6 +41,17 @@ async function openMutableMp4File(filename: string): Promise<{ file: Mp4File; st
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("round-trips a large Apple Music catalog ID as a signed 64-bit item", async () => {
+    // C++: test_mp4.cpp – TestMP4::testMiscItems
+    const { file, stream } = await openMutableMp4File("no-tags.m4a");
+    file.tag()!.setItem("cnID", Mp4Item.fromLongLong(9876543210n));
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("303bbe63b5beef1eeef51ff028fe355b66ad6b7b0f341a2564e9468b03142455");
+    const reopened = await Mp4File.open(stream);
+    expect(reopened.tag()!.item("cnID")!.toLongLong()).toBe(9876543210n);
+  });
+
   it("should read has-tags file", async () => {
     // C++: test_mp4.cpp – TestMP4::testHasTag
     const f = await openMp4File("has-tags.m4a");

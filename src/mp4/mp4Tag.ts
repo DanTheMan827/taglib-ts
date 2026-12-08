@@ -122,7 +122,7 @@ const NAME_HANDLER_MAP = new Map<string, ItemHandlerType>([
   ["rate", ItemHandlerType.TextOrInt],
   ["tvsn", ItemHandlerType.UInt],
   ["tves", ItemHandlerType.UInt],
-  ["cnID", ItemHandlerType.UInt],
+  ["cnID", ItemHandlerType.LongLong],
   ["sfID", ItemHandlerType.UInt],
   ["atID", ItemHandlerType.UInt],
   ["geID", ItemHandlerType.UInt],
@@ -861,8 +861,13 @@ function itemFromProperty(
       return [name, Mp4Item.fromInt(parseInt(values[0], 10) || 0)];
     case ItemHandlerType.UInt:
       return [name, Mp4Item.fromUInt(parseInt(values[0], 10) || 0)];
-    case ItemHandlerType.LongLong:
-      return [name, Mp4Item.fromLongLong(BigInt(parseInt(values[0], 10) || 0))];
+    case ItemHandlerType.LongLong: {
+      const decimal = /^[+-]?\d+/.exec(values[0].trimStart())?.[0];
+      const parsed = decimal === undefined ? 0n : BigInt(decimal);
+      const min = -(1n << 63n);
+      const max = (1n << 63n) - 1n;
+      return [name, Mp4Item.fromLongLong(parsed < min ? min : parsed > max ? max : parsed)];
+    }
     case ItemHandlerType.Byte:
       return [name, Mp4Item.fromByte(parseInt(values[0], 10) || 0)];
     case ItemHandlerType.Bool:
