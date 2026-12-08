@@ -328,6 +328,15 @@ export class DsdiffFile extends File {
    * @param readProperties Whether to parse audio properties.
    * @param readStyle Accuracy / speed trade-off hint.
    */
+  /** Convert an on-disk chunk size only after validating it against its containing range. */
+  private async readBoundedChunkSize(end: number): Promise<number> {
+    const bytes = await this.readBlock(8);
+    const remaining = end - await this.tell();
+    if (bytes.length !== 8 || remaining < 0) return -1;
+    const size = bytes.toULongLong(true);
+    return size <= BigInt(remaining) ? Number(size) : -1;
+  }
+
   private async read(readProperties: boolean, readStyle: ReadStyle): Promise<void> {
     const bigEndian = true;
 
@@ -338,16 +347,17 @@ export class DsdiffFile extends File {
     await this.readBlock(4); // "DSD "
 
     // Walk all root-level chunks
-    while ((await this.tell()) + 12 <= (await this.fileLength())) {
+    const fileEnd = await this.fileLength();
+    while (fileEnd - (await this.tell()) >= 12) {
       const chunkName = await this.readBlock(4);
-      const chunkSize = Number((await this.readBlock(8)).toULongLong(bigEndian));
+      const chunkSize = await this.readBoundedChunkSize(fileEnd);
 
       if (!this.isValidChunkID(chunkName)) {
         this._valid = false;
         break;
       }
 
-      if ((await this.tell()) + chunkSize > (await this.fileLength())) {
+      if (chunkSize < 0) {
         this._valid = false;
         break;
       }
@@ -394,19 +404,17 @@ export class DsdiffFile extends File {
         await this.seek(this._chunks[i].offset);
         audioDataSizeInBytes = BigInt(this._chunks[i].size);
 
-        while ((await this.tell()) + 12 <= dstChunkEnd) {
+        while (dstChunkEnd - (await this.tell()) >= 12) {
           const dstChunkName = await this.readBlock(4);
-          const dstChunkSize = Number(
-            (await this.readBlock(8)).toULongLong(bigEndian),
-          );
+          const dstChunkSize = await this.readBoundedChunkSize(dstChunkEnd);
 
-          if (!this.isValidChunkID(dstChunkName)) {
+          if (!this.isValidChunkID(dstChunkName) || dstChunkSize < 0) {
             this._valid = false;
             break;
           }
 
           const frte = ByteVector.fromString("FRTE", StringType.Latin1);
-          if (dstChunkName.startsWith(frte)) {
+          if (dstChunkName.startsWith(frte) && dstChunkSize >= 6) {
             dstNumFrames = (await this.readBlock(4)).toUInt(0, 4, bigEndian);
             dstFrameRate = (await this.readBlock(2)).toUShort(bigEndian);
             break;
@@ -423,11 +431,11 @@ export class DsdiffFile extends File {
         }
       } else if (chunkNameStr === "PROP") {
         this._childChunkIndex[ChildChunkKind.PROP] = i;
-        await this.parsePROPChunk(i, bigEndian);
+        await this.parsePROPChunk(i);
       } else if (chunkNameStr === "DIIN") {
         this._childChunkIndex[ChildChunkKind.DIIN] = i;
         this._hasDiin = true;
-        await this.parseDIINChunk(i, bigEndian);
+        await this.parseDIINChunk(i);
       } else if (chunkNameStr === "ID3 " || chunkNameStr === "id3 ") {
         this._id3v2TagChunkID = chunkNameStr;
         this._id3v2Tag = await Id3v2Tag.readFrom(
@@ -536,26 +544,23 @@ export class DsdiffFile extends File {
   /**
    * Parses the child chunks of the PROP (Sound Property) container chunk.
    * @param rootIdx Index of the PROP chunk in `_chunks`.
-   * @param bigEndian Whether integers are big-endian (always `true` for DSDIFF).
    */
-  private async parsePROPChunk(rootIdx: number, bigEndian: boolean): Promise<void> {
+  private async parsePROPChunk(rootIdx: number): Promise<void> {
     const propChunkEnd =
       this._chunks[rootIdx].offset + this._chunks[rootIdx].size;
     // Skip "SND " marker at beginning of PROP chunk
     await this.seek(this._chunks[rootIdx].offset + 4);
 
-    while ((await this.tell()) + 12 <= propChunkEnd) {
+    while (propChunkEnd - (await this.tell()) >= 12) {
       const propChunkName = await this.readBlock(4);
-      const propChunkSize = Number(
-        (await this.readBlock(8)).toULongLong(bigEndian),
-      );
+      const propChunkSize = await this.readBoundedChunkSize(propChunkEnd);
 
       if (!this.isValidChunkID(propChunkName)) {
         this._valid = false;
         break;
       }
 
-      if ((await this.tell()) + propChunkSize > propChunkEnd) {
+      if (propChunkSize < 0) {
         this._valid = false;
         break;
       }
@@ -586,25 +591,22 @@ export class DsdiffFile extends File {
   /**
    * Parses the child chunks of the DIIN (DSD Interchange Information) container chunk.
    * @param rootIdx Index of the DIIN chunk in `_chunks`.
-   * @param bigEndian Whether integers are big-endian (always `true` for DSDIFF).
    */
-  private async parseDIINChunk(rootIdx: number, bigEndian: boolean): Promise<void> {
+  private async parseDIINChunk(rootIdx: number): Promise<void> {
     const diinChunkEnd =
       this._chunks[rootIdx].offset + this._chunks[rootIdx].size;
     await this.seek(this._chunks[rootIdx].offset);
 
-    while ((await this.tell()) + 12 <= diinChunkEnd) {
+    while (diinChunkEnd - (await this.tell()) >= 12) {
       const diinChunkName = await this.readBlock(4);
-      const diinChunkSize = Number(
-        (await this.readBlock(8)).toULongLong(bigEndian),
-      );
+      const diinChunkSize = await this.readBoundedChunkSize(diinChunkEnd);
 
       if (!this.isValidChunkID(diinChunkName)) {
         this._valid = false;
         break;
       }
 
-      if ((await this.tell()) + diinChunkSize > diinChunkEnd) {
+      if (diinChunkSize < 0) {
         this._valid = false;
         break;
       }
