@@ -592,3 +592,35 @@ describe("ASF ratings", () => {
     expect(raw.get("POPULARIMETER")?.[0].type).toBe(AsfAttributeType.UnicodeType);
   });
 });
+
+describe("ASF single-value fields", () => {
+  it.each(["TITLE", "ARTIST", "COMMENT", "COPYRIGHT"])("reports values that %s cannot store", async (key) => {
+    // C++: TestASF::testPropertiesMultipleValues in test_asf.cpp (upstream 55ceae49).
+    const { file, stream } = await openAsfFileCopy("silence-1.wma");
+    const props = new PropertyMap();
+    props.replace(key, ["Alice", "Bob", "Carol"]);
+    props.replace("ALBUM", ["First", "Second"]);
+    const ignored = file.setProperties(props);
+    expect(ignored.size).toBe(1);
+    expect(ignored.get(key)).toEqual(["Bob", "Carol"]);
+    expect(file.properties().get(key)).toEqual(["Alice"]);
+    expect(file.properties().get("ALBUM")).toEqual(["First", "Second"]);
+    expect(await file.save()).toBe(true);
+
+    await stream.seek(0);
+    const reopened = await AsfFile.open(stream);
+    expect(reopened.properties().get(key)).toEqual(["Alice"]);
+    expect(reopened.properties().get("ALBUM")?.slice().sort()).toEqual(["First", "Second"]);
+    const next = new PropertyMap();
+    next.replace(key, ["Solo"]);
+    expect(reopened.setProperties(next).size).toBe(0);
+    expect(reopened.properties().get(key)).toEqual(["Solo"]);
+    next.replace(key, []);
+    expect(reopened.setProperties(next).size).toBe(0);
+    expect(reopened.properties().contains(key)).toBe(false);
+    next.replace(key, ["Solo"]);
+    expect(reopened.setProperties(next).size).toBe(0);
+    expect(reopened.setProperties(new PropertyMap()).size).toBe(0);
+    expect(reopened.properties().contains(key)).toBe(false);
+  });
+});

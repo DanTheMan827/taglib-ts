@@ -417,6 +417,10 @@ export class AsfTag extends Tag {
     }
 
     const ignoredProps = new PropertyMap();
+    const singleValue = (key: string, values: string[]): string => {
+      if (values.length > 1) ignoredProps.replace(key, values.slice(1));
+      return values[0] ?? "";
+    };
     for (const [prop, attributes] of props.entries()) {
       const entry = attributeForProperty.get(prop);
       if (entry) {
@@ -437,13 +441,13 @@ export class AsfTag extends Tag {
           this.addAttribute(entry.name, attributeFromString(value, entry.type));
         }
       } else if (prop === "TITLE") {
-        this._title = attributes.join(" / ");
+        this._title = singleValue(prop, attributes);
       } else if (prop === "ARTIST") {
-        this._artist = attributes.join(" / ");
+        this._artist = singleValue(prop, attributes);
       } else if (prop === "COMMENT") {
-        this._comment = attributes.join(" / ");
+        this._comment = singleValue(prop, attributes);
       } else if (prop === "COPYRIGHT") {
-        this._copyright = attributes.join(" / ");
+        this._copyright = singleValue(prop, attributes);
       } else {
         ignoredProps.replace(prop, attributes);
       }
