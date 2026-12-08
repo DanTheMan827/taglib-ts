@@ -7,6 +7,8 @@ import { XiphComment } from "../xiphComment.js";
 import { OggFile } from "../oggFile.js";
 import { FlacProperties } from "../../flac/flacProperties.js";
 
+const MAX_OGG_FLAC_METADATA_BLOCK_COUNT = 1024;
+
 /** The 5-byte OGG FLAC identification header prefix: 0x7F + "FLAC". */
 const OGG_FLAC_PREFIX = ByteVector.fromString("\x7FFLAC", StringType.Latin1);
 /** The 4-byte FLAC stream marker "fLaC" embedded after the OGG FLAC prefix in packet 0. */
@@ -156,20 +158,22 @@ export class OggFlacFile extends OggFile {
       );
     }
 
-    // Search subsequent packets for the Vorbis comment block (type 4)
-    for (let i = 1; i <= numHeaderPackets; i++) {
-      const pkt = await this.packet(i);
-      if (pkt.length < 4) {
-        continue;
+    // STREAMINFO counts as the first metadata block. Check the cap before each lookup.
+    let lastBlock = (headerPacket.get(13) & 0x80) !== 0;
+    for (let i = 1; i <= numHeaderPackets && !lastBlock; i++) {
+      if (i >= MAX_OGG_FLAC_METADATA_BLOCK_COUNT) {
+        this._valid = false;
+        return;
       }
 
-      // Metadata block header: type in lower 7 bits of first byte
+      const pkt = await this.packet(i);
+      if (pkt.length < 4) continue;
+      if (pkt.get(0) === 0xff && pkt.get(1) === 0xf8) break;
+
       const blockType = pkt.get(0) & 0x7f;
+      lastBlock = (pkt.get(0) & 0x80) !== 0;
       if (blockType === 4) {
-        // Vorbis comment block
-        // Skip 4-byte metadata block header (type + 3 byte length)
         this._tag = XiphComment.readFrom(pkt, 4);
-        break;
       }
     }
   }
