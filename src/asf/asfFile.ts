@@ -543,7 +543,9 @@ export class AsfFile extends File {
     this._properties = new AsfProperties();
 
     const headerSizeResult = await readQWORD(this);
-    if (!headerSizeResult.ok) {
+    // The fixed ASF header occupies 30 bytes and the declared extent must fit the file.
+    if (!headerSizeResult.ok || headerSizeResult.value < 30n ||
+      headerSizeResult.value > BigInt(await this.fileLength())) {
       this._valid = false;
       return;
     }
