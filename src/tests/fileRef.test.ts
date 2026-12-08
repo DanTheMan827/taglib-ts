@@ -292,3 +292,27 @@ it.each([".flac", ".m4a"])("rewinds before identifying Matroska under %s", async
   expect(ref.file()).toBeInstanceOf(MatroskaFile);
   expect(ref.isValid).toBe(true);
 });
+
+it.each([
+  ["has-tags.m4a", ".mp3"], ["no-tags.flac", ".mp3"], ["tagged.tta", ".aac"],
+  ["click.wv", ".mpc"], ["click.mpc", ".ape"], ["mac-399.ape", ".wv"], ["click.wv", ".tta"],
+  ["empty.aiff", ".wav"], ["empty.wav", ".aif"],
+])("recognizes %s with misleading extension %s", async (input, ext) => {
+  // C++: extension/header mismatch cases in test_fileref.cpp (upstream 27502940).
+  const bytes = readTestData(input);
+  const original = await FileRef.fromByteArray(bytes,input);
+  expect(original.isValid).toBe(true);
+  const mislabeled = await FileRef.fromByteArray(bytes,"audio"+ext);
+  expect(mislabeled.isValid).toBe(true);
+  expect(mislabeled.file()?.constructor).toBe(original.file()?.constructor);
+});
+
+it("keeps MPEG-in-WAVE on the MPEG path for .mp3 and permits writing an empty MP3", async () => {
+  // C++: TestFileRef::testMPEGInWaveWithMPEGExtension and testEmptyFileWithMPEGExtension.
+  const ref = await FileRef.fromByteArray(readTestData("mpeg-in-wave.wav"),"audio.mp3");
+  expect(ref.tag()?.title).toBe("RIFF MP3 Title");
+  const empty = await FileRef.fromByteArray(new Uint8Array(),"empty.mp3");
+  expect(empty.isNull).toBe(false);
+  empty.tag()!.title = "test title";
+  expect(await empty.save()).toBe(true);
+});
