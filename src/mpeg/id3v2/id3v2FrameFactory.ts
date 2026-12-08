@@ -22,6 +22,8 @@ import { UnknownFrame } from "./frames/unknownFrame.js";
 
 /** Mapping from ID3v2.2 three-character frame IDs to their ID3v2.4 four-character equivalents. */
 // ID3v2.2 (3-char) → ID3v2.4 (4-char) frame ID conversion table
+const MAX_EMBEDDED_FRAME_DEPTH = 64;
+
 const frameConversion2to4 = new Map<string, string>([
   ["BUF", "RBUF"],
   ["CNT", "PCNT"],
@@ -193,6 +195,15 @@ export class Id3v2FrameFactory {
     tagHeader: Id3v2Header,
     offset: number = 0,
   ): { frame: Id3v2Frame | null; size: number } {
+    return this.createFrameAtDepth(data, tagHeader, offset, 0);
+  }
+
+  private createFrameAtDepth(
+    data: ByteVector,
+    tagHeader: Id3v2Header,
+    offset: number,
+    depth: number,
+  ): { frame: Id3v2Frame | null; size: number } {
     const version = tagHeader.majorVersion;
     const headerSize = version < 3 ? 6 : 10;
 
@@ -233,7 +244,7 @@ export class Id3v2FrameFactory {
     let frame: Id3v2Frame | null = null;
 
     try {
-      frame = this._createFrameForId(frameId, frameData, frameHeader, version, tagHeader);
+      frame = this._createFrameForId(frameId, frameData, frameHeader, version, tagHeader, depth);
     } catch {
       frame = UnknownFrame.fromData(frameData, frameHeader, version);
     }
@@ -248,7 +259,8 @@ export class Id3v2FrameFactory {
    * @param frameData - The raw bytes covering the complete frame (header + payload).
    * @param frameHeader - The already-parsed frame header.
    * @param version - The ID3v2 major version the data was encoded with.
-   * @param _tagHeader - The enclosing tag header (reserved for future use).
+   * @param tagHeader - The enclosing tag header.
+   * @param depth - Embedded frame depth for this parsing path.
    * @returns The instantiated frame object.
    */
   private _createFrameForId(
@@ -256,7 +268,8 @@ export class Id3v2FrameFactory {
     frameData: ByteVector,
     frameHeader: Id3v2FrameHeader,
     version: number,
-    _tagHeader: Id3v2Header,
+    tagHeader: Id3v2Header,
+    depth: number,
   ): Id3v2Frame {
     // Apple/non-standard text frames that should be treated as text
     const appleTextFrames = ["WFED", "MVNM", "MVIN", "GRP1"];
@@ -337,16 +350,15 @@ export class Id3v2FrameFactory {
       return OwnershipFrame.fromData(frameData, frameHeader, version);
     }
 
-    // Chapter frame — pass this factory's createFrame as the sub-frame parser
-    // so embedded TIT2 / other sub-frames inside CHAP are fully parsed.
-    if (frameId === "CHAP") {
-      return ChapterFrame.fromData(frameData, frameHeader, version,
-        (data, v) => this.createFrame(data, { majorVersion: v } as unknown as Id3v2Header, 0).frame ?? undefined);
-    }
-
-    // Table of contents frame
-    if (frameId === "CTOC") {
-      return TableOfContentsFrame.fromData(frameData, frameHeader, version);
+    // CHAP and CTOC share the same depth budget, including when they nest in each other.
+    if (frameId === "CHAP" || frameId === "CTOC") {
+      const parseEmbedded = (bytes: ByteVector): Id3v2Frame | undefined => {
+        if (depth >= MAX_EMBEDDED_FRAME_DEPTH) return undefined;
+        return this.createFrameAtDepth(bytes, tagHeader, 0, depth + 1).frame ?? undefined;
+      };
+      return frameId === "CHAP"
+        ? ChapterFrame.fromData(frameData, frameHeader, version, parseEmbedded)
+        : TableOfContentsFrame.fromData(frameData, frameHeader, version, parseEmbedded);
     }
 
     // Podcast frame

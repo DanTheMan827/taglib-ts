@@ -37,9 +37,9 @@ import { Id3v2FrameFactory } from "../mpeg/id3v2/id3v2FrameFactory.js";
 import { Id3v2Header } from "../mpeg/id3v2/id3v2Header.js";
 import { SynchData } from "../mpeg/id3v2/id3v2SynchData.js";
 import { Id3v2Tag } from "../mpeg/id3v2/id3v2Tag.js";
-import { MpegFile } from "../mpeg/mpegFile.js";
+import { MpegFile, MpegTagTypes } from "../mpeg/mpegFile.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
-import { ReadStyle } from "../toolkit/types.js";
+import { ReadStyle, StripTags } from "../toolkit/types.js";
 import { byteVectorFromArray, openTestStream, readTestData } from "./testHelper.js";
 
 /**
@@ -886,6 +886,31 @@ describe("ID3v2", () => {
   // =========================================================================
   // CHAP (Chapter)
   // =========================================================================
+  it("retains ordinary embedded title frames in chapters and the table of contents", async () => {
+    // TypeScript-only test; native 2cace8e7 read and wrote the same chapter metadata.
+    const latin1 = (s: string): ByteVector => ByteVector.fromString(s, StringType.Latin1);
+    const stream = new ByteVectorStream(readTestData("xing.mp3"));
+    const file = await MpegFile.open(stream);
+    const tag = file.id3v2Tag(true)!;
+    const toc = new TableOfContentsFrame(latin1("toc"));
+    toc.isTopLevel = true;
+    toc.childElements = [latin1("ch1")];
+    toc.addEmbeddedFrame(TextIdentificationFrame.createTextFrame(latin1("TIT2"), ["Contents"]));
+    tag.addFrame(toc);
+    const chapter = new ChapterFrame(latin1("ch1"), 0, 1000);
+    chapter.addEmbeddedFrame(TextIdentificationFrame.createTextFrame(latin1("TIT2"), ["Intro"]));
+    tag.addFrame(chapter);
+    expect(await file.save(MpegTagTypes.ID3v2, StripTags.StripOthers, 4)).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("c27a8d11176192c01ab974a6ff48151dc0e933e5238ba3f1d026a333db7f7adb");
+
+    const tagAfterSave = (await MpegFile.open(stream)).id3v2Tag()!;
+    const rereadToc = tagAfterSave.frameListByFrameId("CTOC")[0] as TableOfContentsFrame;
+    const rereadChapter = tagAfterSave.frameListByFrameId("CHAP")[0] as ChapterFrame;
+    expect(rereadToc.embeddedFrameList.map(f => f.toString())).toEqual(["Contents"]);
+    expect(rereadChapter.embeddedFrameList.map(f => f.toString())).toEqual(["Intro"]);
+  });
+
   describe("ChapterFrame", () => {
     it("should parse chapter frame without embedded frames", () => {
       // C++: test_id3v2.cpp – TestID3v2::testParseChapterFrame
