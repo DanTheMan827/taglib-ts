@@ -97,9 +97,9 @@ export class ByteVectorStream extends IOStream {
    * @param replace - Number of existing bytes to overwrite. Defaults to 0.
    */
   async insert(data: ByteVector, start: offset_t, replace: number = 0): Promise<void> {
-    if (start > this._data.length) {
-      // Pad with zeros up to start, then append data
-      this._data.resize(start);
+    if (!Number.isSafeInteger(start) || start < 0 || start > this._data.length ||
+      !Number.isSafeInteger(replace) || replace < 0 || replace > this._data.length - start) {
+      return;
     }
 
     const beforeLen = start;

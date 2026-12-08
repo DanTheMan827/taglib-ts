@@ -161,6 +161,10 @@ export class OggPageHeader {
       packetSizes.push(currentPacketSize);
     }
 
+    const length = await stream.length();
+    if (offset < 0 || offset > length || 27 + segmentCount + dataSize > length - offset) {
+      return null;
+    }
     page._dataSize = dataSize;
     page._packetSizes = packetSizes;
     page._valid = true;
