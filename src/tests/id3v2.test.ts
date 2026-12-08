@@ -1398,6 +1398,39 @@ describe("ID3v2", () => {
   // Tag-level operations
   // =========================================================================
   describe("Id3v2Tag", () => {
+    it("keeps comments in separate languages when the property is unchanged", () => {
+      // C++: test_id3v2.cpp – TestID3v2::testSetPropertiesKeepsSpreadFrames
+      const tag = new Id3v2Tag();
+      const english = new CommentsFrame(StringType.Latin1);
+      english.language = ByteVector.fromString("eng");
+      english.text = "hello";
+      const german = new CommentsFrame(StringType.Latin1);
+      german.language = ByteVector.fromString("deu");
+      german.text = "hallo";
+      tag.addFrame(english);
+      tag.addFrame(german);
+      const props = tag.properties();
+      expect(props.get("COMMENT")).toEqual(["hello", "hallo"]);
+      tag.setProperties(props);
+      expect(tag.frameListByFrameId("COMM")).toEqual([english, german]);
+      expect(german.language.toString()).toBe("deu");
+    });
+
+    it("updates a single comment in place without losing its language", () => {
+      // C++: test_id3v2.cpp – TestID3v2::testSetPropertiesUpdatesFrameInPlace
+      const tag = new Id3v2Tag();
+      const german = new CommentsFrame(StringType.Latin1);
+      german.language = ByteVector.fromString("deu");
+      german.text = "hallo";
+      tag.addFrame(german);
+      const props = tag.properties();
+      props.replace("COMMENT", ["guten tag"]);
+      tag.setProperties(props);
+      expect(tag.frameListByFrameId("COMM")).toEqual([german]);
+      expect(german.text).toBe("guten tag");
+      expect(german.language.toString()).toBe("deu");
+    });
+
     it("should add and retrieve frames", () => {
       // TypeScript-only test
       const tag = new Id3v2Tag();

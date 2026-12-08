@@ -566,18 +566,23 @@ export class Id3v2Tag extends Tag {
    * @returns The populated property map.
    */
   override properties(): PropertyMap {
+    return this.propertiesForFrames(this._frames);
+  }
+
+  /** Build a property map for the supplied frames in physical frame order. */
+  private propertiesForFrames(frames: Iterable<Id3v2Frame>): PropertyMap {
     const map = new PropertyMap();
 
-    for (const frame of this._frames) {
+    for (const frame of frames) {
       const frameId = frame.header.frameId.toString(StringType.Latin1);
       const propName = frameIdToProperty.get(frameId);
 
       if (frameId === "TXXX" && frame instanceof UserTextIdentificationFrame) {
         const desc = frame.description;
         if (desc) {
-          const values = frame.text ? [frame.text] : [];
+          const values = frame.fieldList.slice(1).filter(value => value !== "");
           if (values.length > 0) {
-            map.replace(desc.toUpperCase(), values);
+            map.insert(desc.toUpperCase(), values);
           }
         }
         continue;
@@ -609,7 +614,7 @@ export class Id3v2Tag extends Tag {
       if (frameId === "USLT" && frame instanceof UnsynchronizedLyricsFrame) {
         const text = frame.text;
         if (text) {
-          map.replace("LYRICS", [text]);
+          map.insert("LYRICS", [text]);
         }
         continue;
       }
@@ -618,7 +623,7 @@ export class Id3v2Tag extends Tag {
         const desc = frame.description;
         const url = frame.url;
         if (desc && url) {
-          map.replace(desc.toUpperCase(), [url]);
+          map.insert(desc.toUpperCase(), [url]);
         }
         continue;
       }
@@ -630,10 +635,10 @@ export class Id3v2Tag extends Tag {
             // Parse genre references
             const parsed = parseGenreString(text);
             if (parsed) {
-              map.replace(propName, [parsed]);
+              map.insert(propName, [parsed]);
             }
           } else {
-            map.replace(propName, [text]);
+            map.insert(propName, frame.fieldList);
           }
         }
         continue;
@@ -657,22 +662,55 @@ export class Id3v2Tag extends Tag {
   override setProperties(properties: PropertyMap): PropertyMap {
     const unsupported = new PropertyMap();
 
-    // Remove frames for properties we're going to set
-    for (const [key] of properties.entries()) {
-      const frameId = propertyToFrameId.get(key);
-      if (frameId) {
-        this.removeFrames(frameId);
-      } else if (key === "COMMENT") {
-        this.removeFrames("COMM");
-      } else if (key === "LYRICS") {
-        this.removeFrames("USLT");
-      } else if (key === "MUSICBRAINZ_TRACKID") {
-        this.removeFrames("UFID");
+    const byProperty = new Map<string, { frame: Id3v2Frame; values: string[] }[]>();
+    for (const frame of this._frames) {
+      const entries = [...this.propertiesForFrames([frame]).entries()];
+      if (entries.length !== 1) continue;
+      const [key, values] = entries[0];
+      const existing = byProperty.get(key);
+      if (existing) existing.push({ frame, values });
+      else byProperty.set(key, [{ frame, values }]);
+    }
+
+    const keep = new Set<string>();
+    for (const [key, values] of properties.entries()) {
+      const matches = byProperty.get(key) ?? [];
+      const spread = matches.flatMap(match => match.values);
+      if (spread.length === values.length && spread.every((value, index) => value === values[index])) {
+        keep.add(key);
+        continue;
       }
+      if (matches.length === 1 && values.length > 0) {
+        const { frame } = matches[0];
+        if (frame instanceof UserTextIdentificationFrame) {
+          frame.fieldList = [frame.description, ...values];
+          keep.add(key);
+          continue;
+        }
+        if (frame instanceof TextIdentificationFrame &&
+          frame.header.frameId.toString(StringType.Latin1) === propertyToFrameId.get(key)) {
+          frame.fieldList = [...values];
+          keep.add(key);
+          continue;
+        }
+        if (values.length === 1) {
+          if (frame instanceof CommentsFrame || frame instanceof UnsynchronizedLyricsFrame) {
+            frame.text = values[0];
+            keep.add(key);
+            continue;
+          }
+          if (frame instanceof UserUrlLinkFrame) {
+            frame.url = values[0];
+            keep.add(key);
+            continue;
+          }
+        }
+      }
+      for (const { frame } of matches) this.removeFrame(frame);
     }
 
     for (const [key, values] of properties.entries()) {
-      if (values.length === 0) continue;
+      if (keep.has(key) || values.length === 0) continue;
 
       const frameId = propertyToFrameId.get(key);
 
@@ -681,7 +719,7 @@ export class Id3v2Tag extends Tag {
           ByteVector.fromString(frameId, StringType.Latin1),
           Id3v2FrameFactory.instance.defaultTextEncoding,
         );
-        frame.text = values[0];
+        frame.fieldList = [...values];
         this.addFrame(frame);
         continue;
       }
@@ -713,8 +751,7 @@ export class Id3v2Tag extends Tag {
 
       // Try as TXXX
       const txxx = new UserTextIdentificationFrame();
-      txxx.description = key;
-      txxx.text = values[0];
+      txxx.fieldList = [key, ...values];
       this.addFrame(txxx);
     }
 
