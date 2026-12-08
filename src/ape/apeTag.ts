@@ -399,7 +399,7 @@ export class ApeTag extends Tag {
     const itemData = await stream.readBlock(dataSize);
 
     let pos = 0;
-    for (let i = 0; i < footer.itemCount && pos < itemData.length; i++) {
+    for (let i = 0; i < Math.min(footer.itemCount, 50_000) && pos < itemData.length; i++) {
       const result = ApeItem.parse(itemData, pos);
       if (!result) break;
       tag._items.push(result.item);
