@@ -5,6 +5,13 @@ import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { genre, genreIndex, genreList, genreMap } from "../mpeg/id3v1/id3v1Genres.js";
 
 describe("ID3v1", () => {
+  it("substitutes a question mark when the default Latin-1 cannot encode a character", () => {
+    // C++: test_id3v1.cpp – TestID3v1::testRenderLatin1Substitutes
+    const tag = new ID3v1Tag();
+    tag.artist = "A Ж B";
+    expect(tag.render().mid(33, 5).equals(ByteVector.fromString("A ? B"))).toBe(true);
+  });
+
   it("lets an explicit code page override the default and round-trip legacy bytes", async () => {
     // C++: test_id3v1.cpp – TestID3v1::testConstructorCodePage
     const initial = ID3v1Tag.assumedCodePage;

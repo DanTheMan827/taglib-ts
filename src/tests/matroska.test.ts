@@ -36,6 +36,24 @@ async function openMatroskaFile(
   return await MatroskaFile.open(stream, readProperties, readStyle);
 }
 
+it("reads a Matroska segment larger than the fast search window", async () => {
+  // C++: test_matroska.cpp – TestMatroska::testFastReadStyleLargeSegment
+  const original = new ByteVector(new Uint8Array(readFileSync(resolve(TEST_DATA_DIR, "tags-before-cues.mkv"))));
+  expect(original.length).toBe(3412);
+  const padding = renderEbmlElement(EbmlId.VoidElement, ByteVector.fromSize(1024 * 1024));
+  const bytes = combineByteVectors([
+    original.mid(0, 0x2c),
+    encodeVint(original.length - 0x34 + padding.length, 8),
+    original.mid(0x34),
+    padding,
+  ]);
+  for (const style of [ReadStyle.Fast, ReadStyle.Average, ReadStyle.Accurate]) {
+    const file = await MatroskaFile.open(new ByteVectorStream(bytes), true, style);
+    expect(file.isValid).toBe(true);
+    expect(file.tag()?.title).toBe("handbrake");
+  }
+});
+
 it("shares an EBML element budget with a small-file minimum and a size-scaled ceiling", () => {
   for (const [bytes, permitted] of [[64, 1024], [65_536, 2048], [100_000_000, 1_000_000]]) {
     const budget = new EbmlElementBudget(bytes);

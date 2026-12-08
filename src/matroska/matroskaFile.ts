@@ -928,7 +928,11 @@ export class MatroskaFile extends File {
     await this._stream.seek(header.offset + header.headSize + header.dataSize, Position.Beginning);
 
     // Find the Segment element
-    const segment = await findElement(this._stream, EbmlId.Segment, fileLength);
+    const FAST_SCAN_LIMIT = 512 * 1024;
+    const segment = await findElement(
+      this._stream, EbmlId.Segment, fileLength,
+      readStyle === ReadStyle.Fast ? FAST_SCAN_LIMIT : fileLength,
+    );
     if (!segment) {
       this._valid = false;
       return;
@@ -950,13 +954,12 @@ export class MatroskaFile extends File {
     const elementPositions = new Map<number, number>();
 
     // Limit initial linear scan: 512 KB for Fast mode, full segment otherwise
-    const FAST_SCAN_LIMIT = 512 * 1024;
     const maxScanLimit = readStyle === ReadStyle.Fast ? FAST_SCAN_LIMIT : segment.dataSize;
     const maxScanOffset = Math.min(segmentEnd, segmentDataOffset + maxScanLimit);
     let seekHeadFound = false;
 
     while ((await this._stream.tell()) < maxScanOffset) {
-      const el = await readElement(this._stream);
+      const el = await readElement(this._stream, segmentEnd);
       if (!el) break;
 
       if (el.id === EbmlId.SeekHead) {
@@ -965,7 +968,7 @@ export class MatroskaFile extends File {
         // Check if the element immediately after SeekHead is a Void (SeekHead padding)
         const afterSeekHead = el.offset + el.headSize + el.dataSize;
         await this._stream.seek(afterSeekHead, Position.Beginning);
-        const maybeVoid = await readElement(this._stream);
+        const maybeVoid = await readElement(this._stream, segmentEnd);
         if (maybeVoid && maybeVoid.id === EbmlId.VoidElement) {
           this._voidAfterSeekHeadEl = maybeVoid;
         }
@@ -991,7 +994,7 @@ export class MatroskaFile extends File {
       const scanFrom = await this._stream.tell();
       await this._stream.seek(scanFrom, Position.Beginning);
       while ((await this._stream.tell()) < segmentEnd) {
-        const el = await readElement(this._stream);
+        const el = await readElement(this._stream, segmentEnd);
         if (!el) break;
         if (el.id === EbmlId.Tags || el.id === EbmlId.Attachments ||
             el.id === EbmlId.Chapters) {
