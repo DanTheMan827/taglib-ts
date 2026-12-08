@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { OggOpusFile } from "../ogg/opus/opusFile.js";
 import { OggSpeexFile } from "../ogg/speex/speexFile.js";
@@ -15,6 +16,29 @@ function longText(length: number): string {
 }
 
 describe("OGG Vorbis", () => {
+  it("reads and updates Vorbis comments without changing the multiplexed video stream", async () => {
+    // C++: test_ogg.cpp – TestOGG::testMultiplexed
+    const original = readTestData("multiplex.ogg");
+    const stream = new ByteVectorStream(original);
+    const file = await OggVorbisFile.open(stream);
+    expect(file.isValid).toBe(true);
+    expect(file.tag().title).toBe("Paper Lights");
+    expect(file.audioProperties()?.channels).toBe(2);
+    expect(file.audioProperties()?.sampleRate).toBe(48000);
+    file.tag().title = "Changed Title";
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("cc99d8a8055269c215b9c2b82ebd2636886bbec2839f8671dd63da52e060fa0f");
+
+    const reopened = await OggVorbisFile.open(stream);
+    expect(reopened.isValid).toBe(true);
+    expect(reopened.tag().title).toBe("Changed Title");
+    reopened.tag().title = "Paper Lights";
+    expect(await reopened.save()).toBe(true);
+    expect(Buffer.from(stream.data().data).equals(original)).toBe(true);
+    expect((await OggVorbisFile.open(stream)).tag().title).toBe("Paper Lights");
+  });
+
   it("should read audio properties", async () => {
     // TypeScript-only test
     const stream = openTestStream("empty.ogg");
