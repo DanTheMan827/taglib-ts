@@ -258,6 +258,9 @@ export class MpcProperties extends AudioProperties {
   async readSV8(file: MpcFile, streamLength: offset_t): Promise<void> {
     let readSH = false;
     let readRG = false;
+    // streamLength excludes leading tags, while tell() uses absolute file offsets.
+    const audioStart = await file.tell() - 4;
+    const audioEnd = Math.min(audioStart + streamLength, await file.fileLength());
 
     while (!readSH || !readRG) {
       const packetType = await file.readBlock(2);
@@ -266,7 +269,12 @@ export class MpcProperties extends AudioProperties {
       const { size: packetSize, sizeLength, eof } = await readSizeFromFile(file);
       if (eof) break;
 
-      const dataSize = packetSize - 2 - sizeLength;
+      const headerSize = 2 + sizeLength;
+      const offset = await file.tell();
+      if (!Number.isSafeInteger(packetSize) || packetSize < headerSize || offset < 0 || offset > audioEnd) break;
+      const dataSize = packetSize - headerSize;
+      if (dataSize > audioEnd - offset || dataSize > 0xffffffff) break;
+
       const data = await file.readBlock(dataSize);
       if (data.length !== dataSize) break;
 
