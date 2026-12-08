@@ -1398,6 +1398,25 @@ describe("ID3v2", () => {
   // Tag-level operations
   // =========================================================================
   describe("Id3v2Tag", () => {
+    it("decodes the compressed APIC despite an inaccurate size hint", async () => {
+      // C++: test_id3v2.cpp – TestID3v2::testCompressedFrameWithBrokenLength
+      const stream = openTestStream("compressed_id3_frame_invalid.mp3");
+      const file = await MpegFile.open(stream, false);
+      const tag = file.id3v2Tag()!;
+      const picture = tag.frameListByFrameId("APIC")[0] as AttachedPictureFrame;
+      expect(picture).toBeInstanceOf(AttachedPictureFrame);
+      expect(picture.mimeType).toBe("image/bmp");
+      expect(picture.pictureType).toBe(PictureType.Other);
+      expect(picture.description).toBe("");
+      expect(picture.picture.length).toBe(142);
+    });
+
+    it("reads the complete title after per-frame ID3v2.4 unsynchronisation", async () => {
+      // C++: test_id3v2.cpp – TestID3v2::testUnsynchDecodeID3v24Frame
+      const file = await MpegFile.open(openTestStream("unsynch24.id3"), false);
+      expect(file.tag()?.title).toBe("Hi");
+    });
+
     it("keeps comments in separate languages when the property is unchanged", () => {
       // C++: test_id3v2.cpp – TestID3v2::testSetPropertiesKeepsSpreadFrames
       const tag = new Id3v2Tag();

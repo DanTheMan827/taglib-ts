@@ -1,6 +1,46 @@
 /** @packageDocumentation ID3v2 frame header and abstract base class for all ID3v2 frame types. */
+import { Unzlib } from "fflate";
 import { ByteVector, StringType } from "../../byteVector.js";
 import { SynchData } from "./id3v2SynchData.js";
+
+/** Decode a zlib payload without exceeding the native upstream limits. */
+function inflateFrame(data: ByteVector, advertisedSize: number): ByteVector {
+  if (data.length < 6 || advertisedSize < 1 ||
+    advertisedSize > 64 * 1024 * 1024 || advertisedSize > data.length * 64) {
+    return new ByteVector();
+  }
+  const output = new Uint8Array(advertisedSize);
+  let offset = 0;
+  let low = 1;
+  let high = 0;
+  const sizeLimitReached = Symbol();
+  try {
+    const inflator = new Unzlib(bytes => {
+      const remaining = output.length - offset;
+      if (bytes.length > remaining) {
+        // Native TagLib renders only the declared prefix when the hint is low.
+        output.set(bytes.subarray(0, remaining), offset);
+        throw sizeLimitReached;
+      }
+      output.set(bytes, offset);
+      offset += bytes.length;
+      // Adler-32 is part of the zlib wrapper and is checked by native zlib.
+      for (const byte of bytes) {
+        low = (low + byte) % 65521;
+        high = (high + low) % 65521;
+      }
+    });
+    for (let pos = 0; pos < data.length; pos += 1024) {
+      const end = Math.min(pos + 1024, data.length);
+      inflator.push(data.data.subarray(pos, end), end === data.length);
+    }
+  } catch (error) {
+    return error === sizeLimitReached ? new ByteVector(output, false) : new ByteVector();
+  }
+  const checksum = ((high << 16) | low) >>> 0;
+  if (checksum !== data.toUInt(data.length - 4)) return new ByteVector();
+  return new ByteVector(output.subarray(0, offset), false);
+}
 
 /**
  * ID3v2 frame header.
@@ -401,7 +441,7 @@ export abstract class Id3v2Frame {
    * Extract the raw field data from a complete frame blob.
    *
    * This handles unsynchronisation decoding, data-length indicators,
-   * and (stubbed) decompression.
+   * and bounded zlib decompression.
    */
   protected static fieldData(
     frameData: ByteVector,
@@ -415,15 +455,14 @@ export abstract class Id3v2Frame {
       data = SynchData.decode(data);
     }
 
-    if (header.dataLengthIndicator) {
-      // First 4 bytes encode the original (uncompressed) data length – skip them.
+    let length = header.frameSize;
+    if (header.compression || header.dataLengthIndicator) {
+      if (data.length < 4) return new ByteVector();
+      length = SynchData.toUInt(data.mid(0, 4));
       data = data.mid(4);
     }
-
-    // Compression is flagged but actual zlib decompression is not yet implemented;
-    // return the data as-is so downstream parsers can still attempt best-effort reads.
-
-    return data;
+    if (header.compression && !header.encryption) return inflateFrame(data, length);
+    return data.mid(0, Math.min(length, data.length));
   }
 }
 

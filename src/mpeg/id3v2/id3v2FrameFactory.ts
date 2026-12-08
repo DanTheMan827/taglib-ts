@@ -241,6 +241,13 @@ export class Id3v2FrameFactory {
       frame = UnknownFrame.fromData(frameData, frameHeader, version);
     }
 
+    if (frame && !frameHeader.encryption &&
+      (frameHeader.compression || frameHeader.unsynchronisation || frameHeader.dataLengthIndicator)) {
+      // Parsed fields are rendered in their decoded form, as in native TagLib.
+      frame.header.compression = false;
+      frame.header.unsynchronisation = false;
+      frame.header.dataLengthIndicator = false;
+    }
     return { frame, size: totalFrameSize };
   }
 
