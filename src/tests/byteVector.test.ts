@@ -2,6 +2,20 @@ import { describe, expect, it } from "vitest";
 import { ByteVector, StringType } from "../byteVector.js";
 
 describe("ByteVector", () => {
+  it("indexes a sliced ByteVector without mutating its source", () => {
+    // C++: test_bytevector.cpp – TestByteVector::testIndex
+    const original = ByteVector.fromString("0123456789");
+    const middle = original.mid(3, 4);
+    expect(middle.get(0)).toBe(0x33);
+    expect(middle.get(3)).toBe(0x36);
+    const tail = original.mid(7);
+    expect(tail.get(0)).toBe(0x37);
+    expect(tail.get(2)).toBe(0x39);
+    tail.set(2, 0x58);
+    expect(tail.toString()).toBe("78X");
+    expect(original.get(9)).toBe(0x39);
+  });
+
   describe("constructors and factories", () => {
     it("should create empty ByteVector", () => {
       // C++: test_bytevector.cpp – TestByteVector::testByteVector

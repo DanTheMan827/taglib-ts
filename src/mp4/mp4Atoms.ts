@@ -19,7 +19,9 @@ const META_CHILDREN_NAMES = new Set(["hdlr", "ilst", "mhdr", "ctry", "lang"]);
 const MAX_MP4_ATOM_DEPTH = 64;
 
 /** Maximum number of sibling atoms allowed per container. */
-const MAX_MP4_ATOM_COUNT_PER_LEVEL = 50000;
+const MAX_MP4_ATOM_COUNT_PER_LEVEL = 50_000;
+/** Total allocation limit, shared by the root and its descendants. */
+const MAX_MP4_ATOM_COUNT = 50_000;
 
 // ---------------------------------------------------------------------------
 // Mp4Atom
@@ -41,9 +43,13 @@ export class Mp4Atom {
   }
 
   /** Parse one atom from the current stream position. */
-  static async parse(stream: IOStream, depth: number = 0): Promise<Mp4Atom> {
+  static async parse(stream: IOStream, depth: number = 0, budget = { count: 0 }): Promise<Mp4Atom> {
     const atom = new Mp4Atom();
     atom.offset = await stream.tell();
+    if (++budget.count > MAX_MP4_ATOM_COUNT) {
+      await stream.seek(0, Position.End);
+      return atom;
+    }
 
     const header = await stream.readBlock(8);
     if (header.length !== 8) {
@@ -108,7 +114,7 @@ export class Mp4Atom {
           await stream.seek(0, Position.End);
           return atom;
         }
-        const child = await Mp4Atom.parse(stream, depth + 1);
+        const child = await Mp4Atom.parse(stream, depth + 1, budget);
         atom.children.push(child);
         if (child.length === 0) return atom;
       }
@@ -187,8 +193,9 @@ export class Mp4Atoms {
     await stream.seek(0, Position.End);
     const end = await stream.tell();
     await stream.seek(0);
+    const budget = { count: 0 };
     while ((await stream.tell()) + 8 <= end) {
-      const atom = await Mp4Atom.parse(stream);
+      const atom = await Mp4Atom.parse(stream, 0, budget);
       mp4Atoms.atoms.push(atom);
       if (atom.length === 0) break;
       if (mp4Atoms.atoms.length > MAX_MP4_ATOM_COUNT_PER_LEVEL) {

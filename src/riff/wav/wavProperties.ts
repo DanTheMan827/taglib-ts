@@ -81,7 +81,7 @@ export class WavProperties extends AudioProperties {
       this._sampleFrames = totalSamples;
     } else if (this._channels > 0 && this._bitsPerSample > 0) {
       const bytesPerFrame = this._channels * Math.trunc((this._bitsPerSample + 7) / 8);
-      this._sampleFrames = bytesPerFrame > 0 ? Math.min(0xffffffff, Math.trunc(streamLength / bytesPerFrame)) : 0;
+      this._sampleFrames = bytesPerFrame > 0 ? Math.min(0xffffffff, Math.max(0, Math.trunc(streamLength / bytesPerFrame))) : 0;
     }
 
     // Compute duration and bitrate using exact floating-point arithmetic (matches C++).
