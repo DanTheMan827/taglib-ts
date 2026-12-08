@@ -139,7 +139,6 @@ export class OpusProperties extends AudioProperties {
         const frameCount = end - start - BigInt(preSkip);
         if (frameCount > 0n) {
           const durationMs = Number(frameCount) * 1000.0 / 48000.0;
-          this._lengthInMs = Math.trunc(durationMs + 0.5);
 
           // Subtract the 2 mandatory Opus header packets from file length.
           let fileLengthWithoutOverhead = await file.fileLength();
@@ -148,10 +147,13 @@ export class OpusProperties extends AudioProperties {
             fileLengthWithoutOverhead -= pkt.length;
           }
 
-          if (this._lengthInMs > 0) {
-            this._bitrate = Math.trunc(
-              (fileLengthWithoutOverhead * 8.0) / durationMs + 0.5,
-            );
+          // A file-derived duration or bitrate may not fit native TagLib's int.
+          if (durationMs > 0 && durationMs < 0x7fffffff) {
+            this._lengthInMs = Math.trunc(durationMs + 0.5);
+            const bitrate = (fileLengthWithoutOverhead * 8.0) / durationMs;
+            if (bitrate >= 0 && bitrate < 0x7fffffff) {
+              this._bitrate = Math.trunc(bitrate + 0.5);
+            }
           }
         }
       }
