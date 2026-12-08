@@ -75,8 +75,10 @@ export class ApeItem {
 
     if (item.type === ApeItemType.Text || item.type === ApeItemType.Locator) {
       const raw = data.mid(offset, valueLength).toString(StringType.UTF8);
-      // Multiple values are separated by null bytes
-      item.values = raw.split("\0");
+      // Multiple values are separated by null bytes.
+      const maxValues = Math.min(50_000, Math.max(1024, Math.floor(valueLength / 32)));
+      const values = raw.split("\0", maxValues + 1);
+      if (values.length <= maxValues) item.values = values;
     } else {
       item.binaryData = data.mid(offset, valueLength);
     }

@@ -149,9 +149,14 @@ export class TextIdentificationFrame extends Id3v2Frame {
 
     const ntSize = nullTerminatorSize(this._encoding);
     const fields: string[] = [];
+    const maxFields = Math.min(50_000, Math.max(1024, Math.floor(textData.length / 32)));
     let offset = 0;
 
     while (offset < textData.length) {
+      if (fields.length >= maxFields) {
+        this._fieldList = [];
+        return;
+      }
       const nullIdx = findNullTerminator(textData, this._encoding, offset);
       if (nullIdx < 0) {
         fields.push(textData.mid(offset).toString(this._encoding));

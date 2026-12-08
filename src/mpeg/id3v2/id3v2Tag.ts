@@ -100,47 +100,38 @@ function parseGenreString(genreStr: string): string {
   if (!genreStr) return "";
 
   const results: string[] = [];
-  let remaining = genreStr;
+  let offset = 0;
+  let codeCount = 0;
+  const maxCodes = Math.min(50_000, Math.max(1024, Math.floor(genreStr.length / 32)));
+  const validDigits = /^\d+$/;
 
-  // Match parenthesized numbers like (17) and bare numbers
-  const parenRegex = /^\((\d+)\)/;
-  const bareNumberRegex = /^(\d+)$/;
-
-  while (remaining.length > 0) {
-    const parenMatch = remaining.match(parenRegex);
-    if (parenMatch) {
-      const index = parseInt(parenMatch[1], 10);
-      const genreName = id3v1Genre(index);
-      if (genreName) {
-        results.push(genreName);
-      }
-      remaining = remaining.substring(parenMatch[0].length);
-      continue;
-    }
-
-    // If what remains is a bare number, try to look it up
-    const bareMatch = remaining.match(bareNumberRegex);
-    if (bareMatch) {
-      const index = parseInt(bareMatch[1], 10);
-      const genreName = id3v1Genre(index);
-      if (genreName) {
-        results.push(genreName);
-      } else {
-        results.push(remaining);
+  while (offset < genreStr.length) {
+    if (genreStr[offset] === "(") {
+      const end = genreStr.indexOf(")", offset + 1);
+      if (end > offset) {
+        const token = genreStr.slice(offset + 1, end);
+        if (validDigits.test(token)) {
+          if (codeCount++ >= maxCodes) break;
+          const name = id3v1Genre(Number(token));
+          if (name) results.push(name);
+          offset = end + 1;
+          continue;
+        }
       }
       break;
     }
 
-    // Find the next paren group or take the rest as-is
-    const nextParen = remaining.indexOf("(");
-    if (nextParen > 0) {
-      results.push(remaining.substring(0, nextParen));
-      remaining = remaining.substring(nextParen);
+    const nextParen = genreStr.indexOf("(", offset);
+    if (nextParen > offset) {
+      results.push(genreStr.slice(offset, nextParen));
+      offset = nextParen;
     } else {
-      results.push(remaining);
-      break;
+      const rest = genreStr.slice(offset);
+      results.push(validDigits.test(rest) ? (id3v1Genre(Number(rest)) || rest) : rest);
+      offset = genreStr.length;
     }
   }
+  if (offset < genreStr.length) results.push(genreStr.slice(offset));
 
   return results.join(" / ");
 }
