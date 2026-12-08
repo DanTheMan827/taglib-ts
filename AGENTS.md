@@ -214,46 +214,86 @@ These rules are **mandatory** and must never be violated:
 
 taglib-ts tracks the upstream C++ [TagLib](https://github.com/taglib/taglib)
 repository as a Git submodule at `taglib/` and as a remote history anchor.
-Whenever upstream merges need to be incorporated, follow this exact sequence:
+**Merge each upstream commit separately, in order. The two-parent merge
+commit itself contains the TypeScript port, its tests, and the submodule
+update.** Do not make one merge for the whole range or a separate port
+commit after a merge.
 
-1. **Create the merge commit first** — record the upstream ancestry without
-   applying any C++ file changes to the TypeScript working tree.  Use the
-   `ours` merge strategy so our tree is left intact:
+1. **Start from a clean branch off taglib-ts `master` and fix the range.**
+   Record the `taglib/` gitlink from the starting commit and fetch upstream
+   `master`. Record the fetched tip as the target for this run; do not move
+   the target mid-port. If the gitlink already equals the target, report
+   that no update is needed. If the gitlink is not an ancestor of the
+   target, stop and report the divergence.
    ```sh
-   git remote add taglib https://github.com/taglib/taglib.git  # if not present
+   old_pin=$(git rev-parse HEAD:taglib)
+   git remote add taglib https://github.com/taglib/taglib.git  # only if absent
    git fetch taglib master
-   git merge --no-ff -s ours --allow-unrelated-histories taglib/master \
-     -m "Merge upstream taglib/taglib master (discard C++ file changes; TypeScript ports to follow)"
+   target=$(git rev-parse FETCH_HEAD)
+   git merge-base --is-ancestor "$old_pin" "$target"
+   git rev-list --reverse --topo-order "$old_pin..$target"
    ```
-   This creates a two-parent merge commit that permanently records the upstream
-   SHA as `MERGE_HEAD`, making the relationship between taglib-ts and C++ TagLib
-   visible in `git log --graph`.
+   Use that oldest-first topological order. Finish the current commit
+   before starting the next. Include upstream merge commits; inspect their
+   resolution relative to their parents, without duplicating changes
+   already ported from those parents.
 
-2. **Update the submodule** — advance the `taglib/` submodule pointer to the
-   same upstream commit that was merged in step 1:
+2. **Open one upstream merge without committing it.** For the next
+   `upstream_sha`, use the `ours` merge strategy to retain the TypeScript
+   tree rather than importing the C++ tree:
    ```sh
-   cd taglib && git checkout <upstream-sha> && cd ..
+   git merge --no-ff --no-commit -s ours --allow-unrelated-histories "$upstream_sha"
+   git rev-parse --verify MERGE_HEAD
    ```
+   Verify that `MERGE_HEAD` equals `upstream_sha` before making port edits.
+   If Git reports that the SHA is already an ancestor and no merge is
+   opened, or if any other blocker prevents an exact two-parent merge,
+   stop and report it. Do not skip, combine, or substitute a single-parent
+   commit.
 
-3. **Port logic in follow-up commits** — for each upstream commit that contains
-   logic relevant to TypeScript (bug fixes, new features, behavioral changes),
-   create a corresponding TypeScript commit:
-   - Read the C++ diff via `git show <sha> -- <file>`.
-   - Apply the equivalent change in the TypeScript source under `src/`.
-   - Port any new C++ tests into the matching `src/tests/*.test.ts` file,
-     citing the C++ source per Rule 10 above.
-   - Run `npx vitest run` and `node_modules/.bin/tsc --noEmit` to confirm all
-     tests pass before committing.
+3. **Port and verify while that merge is open.**
+   - Read the C++ diff and relevant tests for that SHA. Apply all applicable
+     behavior in `src/` and port new or changed tests to the matching
+     `src/tests/*.test.ts` files, citing the C++ source per Rule 10. If a
+     change is already equivalent in TypeScript, record the code and evidence
+     that establish equivalence.
+   - For native-only changes (such as build configuration or C++-specific
+     implementation details), explain why no TypeScript change is needed.
+     Still create a separate merge and advance the submodule for that SHA.
+   - Check out and stage the exact submodule revision in the open merge:
+     ```sh
+     git -C taglib checkout --detach "$upstream_sha"
+     git add -- taglib
+     ```
+     Stage only the TypeScript and test changes belonging to this upstream
+     commit. Do not advance the submodule to a later SHA.
+   - Run the type check and Vitest before committing. For relevant behavior,
+     build and run native TagLib at the corresponding submodule revision.
+     Binary-writing tests must compare native and TypeScript output byte for
+     byte from the same input, settings, and edits. Read-only tests must
+     compare returned values. Do not weaken assertions or silently skip
+     checks. A passing suite does not replace checking every functional
+     change in the upstream diff.
 
-4. **Skip non-applicable upstream commits** — commits that only affect C++
-   thread-safety, CMake build files, `#include` headers, documentation, or
-   other C++-only concerns do not need TypeScript equivalents.  Still record
-   them in the merge commit history (they are part of the merged submodule
-   range) but do not create TypeScript ports for them.
+4. **Commit and verify this merge before advancing.** Complete the open
+   merge with `git commit`, naming the upstream SHA and summarizing the port
+   or the reason it needs no TypeScript changes. Verify that the merge has
+   exactly two parents: the previous TypeScript branch tip first and the
+   exact upstream SHA second. Verify that `git rev-parse HEAD:taglib` also
+   equals that SHA. A commit is not complete until its applicable behavior
+   is accounted for and its checks pass.
 
-5. **Submodule version** — after completing all ports, the `taglib/` submodule
-   must point to the same commit that is the second parent of the merge commit
-   created in step 1.  Keep the submodule pointer and the merge history in sync.
+5. **Track progress and close the range.** Maintain a ledger mapping each
+   upstream SHA to its TypeScript merge SHA, functional changes, and
+   verification evidence or native-only rationale. Each progress update
+   must name the last completed upstream SHA, its TypeScript merge SHA, and
+   the next upstream SHA. A checkpoint is a backup, not a stopping point.
+   Before reporting the update complete, check that all entries are
+   accounted for, the final submodule pointer equals the fixed target, and
+   the full build, lint, and native-enabled test suite pass. Push only the
+   new branch and open a PR against `master` if write access is available.
+   Otherwise, provide a verified Git bundle and import instructions. Do not
+   push to `master` or merge the PR.
 
 ### Code Style
 - ESLint with `@stylistic/eslint-plugin` for formatting
