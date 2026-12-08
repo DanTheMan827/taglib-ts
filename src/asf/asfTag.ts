@@ -87,6 +87,7 @@ const keyTranslation: [string, string, AsfAttributeType?][] = [
   ["WM/ToolName", "TOOLNAME"],
   ["WM/ToolVersion", "TOOLVERSION"],
   ["WM/Provider", "PROVIDER"],
+  ["WM/SharedUserRating", "RATING", AsfAttributeType.DWordType],
   ["WM/UniqueFileIdentifier", "UNIQUEFILEIDENTIFIER"],
   ["WMFSDKVersion", "WMFSDKVERSION"],
   ["WMFSDKNeeded", "WMFSDKNEEDED"],
@@ -346,11 +347,18 @@ export class AsfTag extends Tag {
     if (this._copyright !== "") props.replace("COPYRIGHT", [this._copyright]);
     if (this._comment !== "") props.replace("COMMENT", [this._comment]);
 
+    let sharedRatings: AsfAttribute[] = [];
+    let popularimeters: AsfAttribute[] = [];
     const sorted = [...this._attributeListMap].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     for (const [name, attributes] of sorted) {
       const key = propertyForAttribute.get(name.toUpperCase());
+      if (key === "RATING") {
+        sharedRatings = attributes;
+        continue;
+      }
       if (!key) {
-        props.addUnsupportedData(name);
+        if (name.toUpperCase() === "POPULARIMETER") popularimeters = attributes;
+        else props.addUnsupportedData(name);
         continue;
       }
       const seen = new Set(props.get(key));
@@ -361,6 +369,17 @@ export class AsfTag extends Tag {
         props.insert(key, [value]);
       }
     }
+    // Prefer the Windows Media rating; POPULARIMETER is a fallback.
+    const ratings = new Set<string>();
+    if (sharedRatings.length > 0) {
+      for (const attr of sharedRatings) ratings.add(attributeToString(attr));
+    } else {
+      for (const attr of popularimeters) {
+        const parts = attr.toString().split("|");
+        if (parts.length === 3 && parts[1] !== "") ratings.add(parts[1]);
+      }
+    }
+    if (ratings.size > 0) props.replace("RATING", [...ratings]);
     return props;
   }
 
@@ -387,7 +406,10 @@ export class AsfTag extends Tag {
         else if (prop === "ARTIST") this._artist = "";
         else if (prop === "COMMENT") this._comment = "";
         else if (prop === "COPYRIGHT") this._copyright = "";
-        else {
+        else if (prop === "RATING") {
+          this.erasePropertyAttribute("WM/SharedUserRating");
+          this.erasePropertyAttribute("POPULARIMETER");
+        } else {
           const entry = attributeForProperty.get(prop);
           if (entry) this.erasePropertyAttribute(entry.name);
         }
@@ -398,6 +420,18 @@ export class AsfTag extends Tag {
     for (const [prop, attributes] of props.entries()) {
       const entry = attributeForProperty.get(prop);
       if (entry) {
+        if (prop === "RATING" && !this._attributeListMap.has("WM/SharedUserRating")) {
+          const source = this._attributeListMap.get("POPULARIMETER")?.[0];
+          if (source) {
+            const parts = source.toString().split("|");
+            this.erasePropertyAttribute("POPULARIMETER");
+            for (const value of attributes) {
+              const content = parts.length === 3 ? [parts[0], value, parts[2]].join("|") : value;
+              this.addAttribute("POPULARIMETER", AsfAttribute.fromString(content));
+            }
+            continue;
+          }
+        }
         this.erasePropertyAttribute(entry.name);
         for (const value of attributes) {
           this.addAttribute(entry.name, attributeFromString(value, entry.type));

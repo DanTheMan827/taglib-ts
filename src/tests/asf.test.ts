@@ -538,3 +538,57 @@ describe("ASF", () => {
     expect(len2).toBeLessThan(len1);
   });
 });
+
+describe("ASF ratings", () => {
+  it("updates either rating convention and removes both sources when cleared", async () => {
+    // C++: TestASF::testRating in test_asf.cpp (upstream 2323c563).
+    const { file, stream } = await openAsfFileCopy("silence-1.wma");
+    const tag = file.tag()!;
+    tag.setAttribute("WM/SharedUserRating", AsfAttribute.fromUInt(75));
+    tag.setAttribute("POPULARIMETER", AsfAttribute.fromString("player@example.com|128|0"));
+    expect(await file.save()).toBe(true);
+    await stream.seek(0);
+    let reopened = await AsfFile.open(stream);
+    expect(reopened.properties().get("RATING")).toEqual(["75"]);
+    expect(reopened.properties().unsupportedData()).not.toContain("POPULARIMETER");
+    reopened.tag()!.attributeListMap.delete("WM/SharedUserRating");
+    expect(await reopened.save()).toBe(true);
+    await stream.seek(0);
+    reopened = await AsfFile.open(stream);
+    const props = reopened.properties();
+    expect(props.get("RATING")).toEqual(["128"]);
+    props.replace("RATING", ["200"]);
+    expect(reopened.setProperties(props).size).toBe(0);
+    expect(reopened.tag()!.attributeListMap.get("POPULARIMETER")?.[0].toString())
+      .toBe("player@example.com|200|0");
+    expect(await reopened.save()).toBe(true);
+    await stream.seek(0);
+    reopened = await AsfFile.open(stream);
+    expect(reopened.properties().get("RATING")).toEqual(["200"]);
+    reopened.tag()!.setAttribute("WM/SharedUserRating", AsfAttribute.fromUInt(99));
+    const updated = reopened.properties();
+    expect(updated.get("RATING")).toEqual(["99"]);
+    updated.replace("RATING", ["50"]);
+    expect(reopened.setProperties(updated).size).toBe(0);
+    expect(reopened.tag()!.attributeListMap.get("WM/SharedUserRating")?.[0].toUInt()).toBe(50);
+    updated.erase("RATING");
+    reopened.setProperties(updated);
+    expect(reopened.tag()!.attributeListMap.has("POPULARIMETER")).toBe(false);
+    expect(reopened.tag()!.attributeListMap.has("WM/SharedUserRating")).toBe(false);
+  });
+
+  it("prefers the Windows Media rating on the upstream real-world example", async () => {
+    // C++: TestASF::testRatingWma in test_asf.cpp (upstream 2323c563).
+    const file = await openAsfFile("wma_rating.wma");
+    expect(file.isValid).toBe(true);
+    expect(file.audioProperties()).not.toBeNull();
+    const props = file.properties();
+    expect(props.get("RATING")).toEqual(["75"]);
+    expect(props.unsupportedData()).not.toContain("WM/SharedUserRating");
+    expect(props.unsupportedData()).not.toContain("POPULARIMETER");
+    const raw = file.tag()!.attributeListMap;
+    expect(raw.get("WM/SharedUserRating")?.[0].type).toBe(AsfAttributeType.DWordType);
+    expect(raw.get("WM/SharedUserRating")?.[0].toUInt()).toBe(75);
+    expect(raw.get("POPULARIMETER")?.[0].type).toBe(AsfAttributeType.UnicodeType);
+  });
+});
