@@ -477,3 +477,38 @@ describe("WAV", () => {
   });
 });
 
+
+describe("WAV display chunks", () => {
+  it("preserves existing positions and rewrites the ordered raw list only when asked", async () => {
+    // C++: TestWAV's DISP cases in test_wav.cpp (upstream 36c73e88).
+    const stream = new ByteVectorStream(readTestDataBV("empty.wav"));
+    let file = await WavFile.open(stream);
+    expect(file.hasDISPData).toBe(false);
+    const text = new ByteVector(Uint8Array.of(1, 0, 0, 0, 65, 0));
+    const second = new ByteVector(Uint8Array.of(13, 0, 0, 0, 66, 0, 0, 0));
+    await file.setChunkData("DISP", text, false);
+    await file.setChunkData("JUNK", ByteVector.fromString("marker"), false);
+    await file.setChunkData("DISP", second, false);
+    file = await WavFile.open(stream);
+    const before = stream.data().data.slice();
+    expect(file.hasDISPData).toBe(true);
+    expect(file.dispData.map(v => v.data)).toEqual([text.data, second.data]);
+    expect(await file.save()).toBe(true);
+    expect(stream.data().data).toEqual(before);
+
+    file.dispData = [new ByteVector(), text, second];
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    expect(file.dispData.map(v => v.data)).toEqual([new Uint8Array(), text.data, second.data]);
+    const chunks = Array.from({ length: file.chunkCount }, (_, i) => file.chunkName(i));
+    expect(chunks.slice(-4)).toEqual(["DISP", "JUNK", "DISP", "DISP"]);
+    file.dispData = [second];
+    expect(await file.save()).toBe(true);
+    file = await WavFile.open(stream);
+    expect(file.dispData[0].data).toEqual(second.data);
+    expect(file.dispData).toHaveLength(1);
+    file.dispData = [];
+    expect(await file.save()).toBe(true);
+    expect((await WavFile.open(stream)).hasDISPData).toBe(false);
+  });
+});

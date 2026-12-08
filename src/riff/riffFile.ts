@@ -146,42 +146,40 @@ export abstract class RiffFile extends File {
   async setChunkData(name: string, data: ByteVector, overwrite: boolean = true): Promise<void> {
     if (this.readOnly) return;
 
-    if (overwrite) {
-      for (let i = 0; i < this._chunks.length; i++) {
-        if (this._chunks[i].name === name) {
-          const oldTotalSize = this._chunks[i].size + this._chunks[i].padding;
-          const newPadding = data.length % 2 !== 0 ? 1 : 0;
+    const index = overwrite ? this._chunks.findIndex(chunk => chunk.name === name) : -1;
+    if (index >= 0) await this.setChunkDataAt(index, data);
+    else await this.appendChunk(name, data);
+  }
 
-          // Build the replacement: chunkId + size + data [+ pad]
-          const header = ByteVector.fromString(
-            name.padEnd(4, " ").substring(0, 4),
-            StringType.Latin1,
-          );
-          header.append(ByteVector.fromUInt(data.length, this._bigEndian));
-          header.append(data);
-          if (newPadding) header.append(0);
+  /**
+   * Replace a specific chunk without moving it relative to other chunks.
+   * @param index - Index of the chunk to replace.
+   * @param data - New chunk payload.
+   */
+  protected async setChunkDataAt(index: number, data: ByteVector): Promise<void> {
+    const chunk = this._chunks[index];
+    if (!chunk || this.readOnly) return;
+    const padding = data.length % 2;
+    const header = ByteVector.fromString(chunk.name.padEnd(4, " ").substring(0, 4), StringType.Latin1);
+    header.append(ByteVector.fromUInt(data.length, this._bigEndian));
+    header.append(data);
+    if (padding) header.append(0);
+    const oldSize = chunk.size + chunk.padding;
+    await this.insert(header, chunk.offset - 8, 8 + oldSize);
+    const delta = data.length + padding - oldSize;
+    chunk.size = data.length;
+    chunk.padding = padding;
+    for (let i = index + 1; i < this._chunks.length; ++i) this._chunks[i].offset += delta;
+    await this.updateFileSize();
+  }
 
-          // The chunk header (8 bytes) sits right before the offset
-          const chunkHeaderOffset = this._chunks[i].offset - 8;
-          await this.insert(header, chunkHeaderOffset, 8 + oldTotalSize);
-
-          // Update stored info
-          const sizeDelta = (data.length + newPadding) - oldTotalSize;
-          this._chunks[i].size = data.length;
-          this._chunks[i].padding = newPadding;
-
-          // Shift subsequent chunk offsets
-          for (let j = i + 1; j < this._chunks.length; j++) {
-            this._chunks[j].offset += sizeDelta;
-          }
-
-          // Update outer RIFF/FORM size
-          await this.updateFileSize();
-          return;
-        }
-      }
-    }
-
+  /**
+   * Append a new chunk even when another chunk has the same name.
+   * @param name - Four-character chunk identifier.
+   * @param data - Raw payload.
+   */
+  protected async appendChunk(name: string, data: ByteVector): Promise<void> {
+    if (this.readOnly) return;
     // Append new chunk at end of file
     const padding = data.length % 2 !== 0 ? 1 : 0;
     const header = ByteVector.fromString(

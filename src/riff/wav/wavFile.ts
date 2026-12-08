@@ -60,6 +60,13 @@ export class WavFile extends RiffFile {
   private _iXMLData: string = "";
   /** Whether an `"iXML"` chunk was found on disk. */
   private _hasiXML: boolean = false;
+  /** Raw display chunks in file order. */
+  private _dispData: ByteVector[] = [];
+  /** Whether a DISP chunk was found or written. */
+  private _hasDISP = false;
+  /** Whether the caller replaced the pending display chunk list. */
+  private _dispModified = false;
+
 
   /**
    * Private constructor — use {@link WavFile.open} to create instances.
@@ -205,6 +212,22 @@ export class WavFile extends RiffFile {
     return this._hasiXML;
   }
 
+  /** Raw DISP payloads, including clipboard format identifiers, in file order. */
+  get dispData(): ByteVector[] {
+    return this._dispData.map(ByteVector.fromByteVector);
+  }
+
+  /** Replace the display chunk list on the next save. An empty list removes it. */
+  set dispData(data: ByteVector[]) {
+    this._dispData = data.map(ByteVector.fromByteVector);
+    this._dispModified = true;
+  }
+
+  /** Whether at least one display chunk exists on disk. */
+  get hasDISPData(): boolean {
+    return this._hasDISP;
+  }
+
   /**
    * Writes all pending tag changes back to the underlying stream.
    * Matches C++ behavior: removes all existing tag chunks before re-writing.
@@ -261,6 +284,18 @@ export class WavFile extends RiffFile {
       this._infoChunkIndex = this.chunkCount - 1;
       const cset = ByteVector.fromUShort(CodePage.UTF8, false);
       await this.setChunkData("CSET", cset.resize(8));
+    }
+
+    if (this._dispModified) {
+      const existing = Array.from({ length: this.chunkCount }, (_, i) => i)
+        .filter(i => this.chunkName(i) === "DISP");
+      for (const [i, data] of this._dispData.entries()) {
+        if (i < existing.length) await this.setChunkDataAt(existing[i], data);
+        else await this.appendChunk("DISP", data);
+      }
+      for (let i = existing.length - 1; i >= this._dispData.length; --i) await this.removeChunkAt(existing[i]);
+      this._hasDISP = this._dispData.length > 0;
+      this._dispModified = false;
     }
 
     return true;
@@ -340,6 +375,9 @@ export class WavFile extends RiffFile {
       } else if (name === "bext") {
         this._hasBext = true;
         this._bextData = await this.chunkData(i);
+      } else if (name === "DISP") {
+        this._hasDISP = true;
+        this._dispData.push(await this.chunkData(i));
       }
     }
 
