@@ -227,8 +227,11 @@ export class Id3v2FrameFactory {
       const converted = Id3v2FrameFactory.convertFrameId(frameHeader.frameId);
       frameHeader.frameId = converted;
     } else if (version === 3) {
-      const converted = Id3v2FrameFactory.convertFrameIdV3(frameHeader.frameId);
-      frameHeader.frameId = converted;
+      // iTunes stores v2.2 names in a v2.3 header, padded with NUL or a space.
+      const pad = frameHeader.frameId.get(3);
+      frameHeader.frameId = pad === 0 || pad === 0x20
+        ? Id3v2FrameFactory.convertFrameId(frameHeader.frameId.mid(0, 3))
+        : Id3v2FrameFactory.convertFrameIdV3(frameHeader.frameId);
     }
 
     const totalFrameSize = headerSize + frameHeader.frameSize;

@@ -76,6 +76,33 @@ function parseHeader(rawFrame: ByteVector, version = 4): Id3v2FrameHeader {
 }
 
 describe("ID3v2", () => {
+  it.each([0x20, 0])("reads iTunes v2.3 sort ID aliases padded with byte %s", async (pad) => {
+    // TypeScript-only test. Native d6b32d8a read the same five compatibility values.
+    const entries = [
+      ["TSA", "TSOA", "Album"], ["TSP", "TSOP", "Artist"], ["TST", "TSOT", "Title"],
+      ["TS2", "TSO2", "Album Artist"], ["TSC", "TSOC", "Composer"],
+    ] as const;
+    const body = new ByteVector();
+    for (const [id, , value] of entries) {
+      const text = ByteVector.fromString(value, StringType.Latin1);
+      body.append(ByteVector.fromString(id, StringType.Latin1));
+      body.append(pad);
+      body.append(ByteVector.fromUInt(text.length + 1));
+      body.append(ByteVector.fromUShort(0)); // Unmodified frame flags.
+      body.append(0); // Latin-1.
+      body.append(text);
+    }
+    const bytes = ByteVector.fromString("ID3", StringType.Latin1);
+    bytes.append(new ByteVector(Uint8Array.of(3, 0, 0)));
+    bytes.append(SynchData.fromUInt(body.length));
+    bytes.append(body);
+    const file = await MpegFile.open(new ByteVectorStream(bytes), false);
+    for (const [, canonicalId, value] of entries) {
+      const frames = file.id3v2Tag()?.frameListByFrameId(canonicalId);
+      expect(frames?.map(f => f.toString())).toEqual([value]);
+    }
+  });
+
   it("keeps text from frames with the ID3v2.4 per-frame unsynchronisation flag", async () => {
     // C++: test_id3v2.cpp – TestID3v2::testUnsynchDecodeID3v24Frame
     const file = await MpegFile.open(openTestStream("unsynch24.id3"), false);
