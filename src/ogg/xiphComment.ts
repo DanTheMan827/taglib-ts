@@ -7,6 +7,8 @@ import type { VariantMap } from "../toolkit/variant.js";
 import { Variant } from "../toolkit/variant.js";
 import { FlacPicture } from "../flac/flacPicture.js";
 
+const MAX_XIPH_COMMENT_FIELD_COUNT = 50_000;
+
 // =============================================================================
 // XiphComment
 // =============================================================================
@@ -164,6 +166,7 @@ export class XiphComment extends Tag {
     if (pos + 4 > data.length) return tag;
     const count = data.toUInt(pos, false);
     pos += 4;
+    if (count > MAX_XIPH_COMMENT_FIELD_COUNT || count > (data.length - offset - 8) / 4) return tag;
 
     for (let i = 0; i < count; i++) {
       if (pos + 4 > data.length) break;
