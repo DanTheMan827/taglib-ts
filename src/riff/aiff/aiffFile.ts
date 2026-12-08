@@ -2,6 +2,7 @@
 
 import { ByteVector } from "../../byteVector.js";
 import { RiffFile } from "../riffFile.js";
+import { AiffNativeTag } from "./aiffNativeTag.js";
 import { AiffProperties } from "./aiffProperties.js";
 import { Id3v2Tag } from "../../mpeg/id3v2/id3v2Tag.js";
 import type { Tag } from "../../tag.js";
@@ -23,6 +24,9 @@ export class AiffFile extends RiffFile {
   private _id3v2Tag: Id3v2Tag | null = null;
   /** Whether an ID3v2 chunk was found on disk during parsing. */
   private _hasId3v2Tag: boolean = false;
+  /** Historical FORM text chunks separate from ID3v2. */
+  private _nativeTag = new AiffNativeTag();
+  private _hasNativeTag = false;
 
   /**
    * Private constructor — use {@link AiffFile.open} to create instances.
@@ -86,6 +90,11 @@ export class AiffFile extends RiffFile {
     return this._hasId3v2Tag;
   }
 
+  /** The historical AIFF tag, separate from the default ID3v2 tag. */
+  get nativeTag(): AiffNativeTag { return this._nativeTag; }
+  /** Whether the file contains historical AIFF text chunks. */
+  get hasNativeTag(): boolean { return this._hasNativeTag; }
+
   /**
    * Writes all pending tag changes back to the underlying stream.
    * Matches C++ behavior: always removes all existing ID3 chunks first,
@@ -97,14 +106,22 @@ export class AiffFile extends RiffFile {
     if (this.readOnly) return false;
 
     // Remove all existing ID3 tag chunks (both case variants) before re-writing.
-    await this.removeChunk("ID3 ");
-    await this.removeChunk("id3 ");
+    await this.removeAllChunks("ID3 ");
+    await this.removeAllChunks("id3 ");
 
     if (this._id3v2Tag && !this._id3v2Tag.isEmpty) {
       const rendered = this._id3v2Tag.render(version);
       await this.setChunkData("ID3 ", rendered);
     }
 
+    this._hasNativeTag = false;
+    for (const [id, payload] of this._nativeTag.render()) {
+      if (payload.length === 0) await this.removeAllChunks(id);
+      else {
+        await this.setChunkData(id, payload);
+        this._hasNativeTag = true;
+      }
+    }
     return true;
   }
 
@@ -120,6 +137,7 @@ export class AiffFile extends RiffFile {
   private async read(readProperties: boolean, readStyle?: ReadStyle): Promise<void> {
     let commData: ByteVector | null = null;
     let streamLength = 0;
+    const nativeFields = new Map<string, ByteVector>();
 
     for (let i = 0; i < this.chunkCount; i++) {
       const name = this.chunkName(i);
@@ -134,8 +152,13 @@ export class AiffFile extends RiffFile {
           this.chunkOffset(i),
         );
         this._hasId3v2Tag = true;
+      } else if (AiffNativeTag.isNativeField(name) && !nativeFields.has(name)) {
+        nativeFields.set(name, await this.chunkData(i));
       }
     }
+
+    this._nativeTag = new AiffNativeTag(nativeFields);
+    this._hasNativeTag = nativeFields.size > 0;
 
     // Ensure default tag exists
     if (!this._id3v2Tag) {

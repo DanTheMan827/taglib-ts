@@ -1,11 +1,50 @@
 import { describe, expect, it } from "vitest";
 import { openTestStream, reuseTestStream } from "./testHelper.js";
+import { AiffNativeTag } from "../riff/aiff/aiffNativeTag.js";
 import { AiffFile } from "../riff/aiff/aiffFile";
 import { ReadStyle } from "../toolkit/types";
 import { ByteVector } from "../byteVector.js";
 import { Id3v2Tag } from "../mpeg/id3v2/id3v2Tag.js";
 
 describe("AIFF", () => {
+  it("reads the historical text chunks separately from ID3v2", async () => {
+    // C++: test_aiff.cpp – TestAIFF::testNativeFields
+    const file = await AiffFile.open(openTestStream("alaw.aifc"));
+    expect(file.hasNativeTag).toBe(true);
+    expect(file.nativeTag.title).toBe("woodblock");
+    expect(file.nativeTag.artist).toBe("Prosonus");
+    expect(file.nativeTag.properties().get("COPYRIGHT")).toEqual(["Copyright 1991, Prosonus"]);
+    expect(file.tag()?.title).toBe("");
+  });
+
+  it("writes Mac Roman and reads it back", async () => {
+    // C++: test_aiff.cpp – TestAIFF::testNativeMacRomanWrite
+    const stream = openTestStream("empty.aiff");
+    const file = await AiffFile.open(stream);
+    file.nativeTag.title = "Café";
+    expect(await file.save()).toBe(true);
+    const reopened = await AiffFile.open(stream);
+    const name = Array.from({ length: reopened.chunkCount }, (_, i) => i)
+      .find(i => reopened.chunkName(i) === "NAME")!;
+    expect((await reopened.chunkData(name)).data).toEqual(Uint8Array.of(0x43, 0x61, 0x66, 0x8e));
+    expect(reopened.nativeTag.title).toBe("Café");
+  });
+
+  it("allows an explicit native code page", async () => {
+    // C++: test_aiff.cpp – TestAIFF::testNativeCodePageOverride
+    const initial = AiffNativeTag.assumedCodePage;
+    try {
+      AiffNativeTag.assumedCodePage = 65001;
+      const stream = openTestStream("empty.aiff");
+      const file = await AiffFile.open(stream);
+      file.nativeTag.title = "Café";
+      expect(await file.save()).toBe(true);
+      expect((await AiffFile.open(stream)).nativeTag.title).toBe("Café");
+    } finally {
+      AiffNativeTag.assumedCodePage = initial;
+    }
+  });
+
   it("should test aiff properties", async () => {
     // C++: test_aiff.cpp – TestAIFF::testAiffProperties
     const stream = openTestStream("empty.aiff");
