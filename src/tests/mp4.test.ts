@@ -1119,3 +1119,40 @@ describe("Lazy MP4 chapter atom reuse", () => {
     expect(await modified.qtChapters()).toEqual(qt);
   });
 });
+
+describe("QuickTime placeholder chapter edits", () => {
+  it.each([1000, 0])("covers the initial %i ms with the correct edit list", async (startTime) => {
+    // C++: TestMP4::testQTChapterListNonZeroFirstChapterEditList (upstream bdfeb82c).
+    const { file, stream } = await openMutableMp4File("no-tags.m4a");
+    const chapters = [{title: "One", startTime}, {title: "Two", startTime: 2000}];
+    file.setQtChapters(chapters);
+    expect(await file.save()).toBe(true);
+    const atoms = await Mp4Atoms.create(stream);
+    const mvhd = atoms.find("moov", "mvhd")!;
+    const bytes = stream.data();
+    const movieScale = bytes.toUInt(mvhd.offset + 20);
+    const movieDuration = bytes.toUInt(mvhd.offset + 24);
+    const chapterTrack = atoms.find("moov")!.findAll("trak").find(track =>
+      bytes.mid(track.find("mdia", "hdlr")!.offset + 16, 4).toString() === "text",
+    )!;
+    const mdhd = chapterTrack.find("mdia", "mdhd")!;
+    const mediaScale = bytes.toUInt(mdhd.offset + 20);
+    const edts = chapterTrack.find("edts")!;
+    const entryCount = edts.offset + 20; // edts and elst headers, then version/flags
+    expect(bytes.toUInt(edts.offset + 12)).toBe(0x656c7374); // elst
+    expect(movieScale).toBeGreaterThan(0);
+    expect(mediaScale).toBeGreaterThan(0);
+    if (startTime) {
+      expect(bytes.toUInt(entryCount)).toBe(2);
+      expect(bytes.toUInt(entryCount + 4)).toBe(movieScale);
+      expect(bytes.toInt(entryCount + 8)).toBe(-1);
+      expect(bytes.toUInt(entryCount + 16)).toBe(movieDuration - movieScale);
+      expect(bytes.toUInt(entryCount + 20)).toBe(mediaScale);
+    } else {
+      expect(bytes.toUInt(entryCount)).toBe(1);
+      expect(bytes.toUInt(entryCount + 4)).toBe(movieDuration);
+      expect(bytes.toInt(entryCount + 8)).toBe(0);
+    }
+    expect(await (await Mp4File.open(stream)).qtChapters()).toEqual(chapters);
+  });
+});

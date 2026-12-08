@@ -315,6 +315,8 @@ function buildChapterTrak(
   sampleSizes: number[],
   textDataOffset: offset_t,
   movieDuration: number,
+  movieTimescale: number,
+  leadMs: number,
 ): ByteVector {
   const count = chapters.length;
   const totalDuration = Math.round(durationMs * timescale / 1000.0);
@@ -423,12 +425,23 @@ function buildChapterTrak(
   mdiaContent.append(minf);
   const mdia = renderAtom("mdia", mdiaContent);
 
-  // edts / elst (edit list)
+  // Hide the leading placeholder in players that honor edit lists.
+  const leadDuration = Math.round(leadMs * movieTimescale / 1000);
+  const leadMediaTime = Math.round(leadMs * timescale / 1000);
+  const hasEmptyEdit = leadDuration > 0 && leadDuration < movieDuration;
   const elstData = new ByteVector();
-  elstData.append(ByteVector.fromUInt(1));             // entry count
-  elstData.append(ByteVector.fromUInt(movieDuration)); // segment duration
-  elstData.append(ByteVector.fromUInt(0));             // media time
-  elstData.append(ByteVector.fromUInt(0x00010000));    // media rate 1.0
+  elstData.append(ByteVector.fromUInt(hasEmptyEdit ? 2 : 1));
+  if (hasEmptyEdit) {
+    elstData.append(ByteVector.fromUInt(leadDuration));
+    elstData.append(ByteVector.fromUInt(0xffffffff));    // empty edit: media time -1
+    elstData.append(ByteVector.fromUInt(0x00010000));    // media rate 1.0
+    elstData.append(ByteVector.fromUInt(movieDuration - leadDuration));
+    elstData.append(ByteVector.fromUInt(leadMediaTime));
+  } else {
+    elstData.append(ByteVector.fromUInt(movieDuration));
+    elstData.append(ByteVector.fromUInt(0));
+  }
+  elstData.append(ByteVector.fromUInt(0x00010000));
   const elst = renderFullBox("elst", 0, 0, elstData);
   const edts = renderAtom("edts", elst);
 
@@ -929,7 +942,8 @@ export class QtChapters extends Mp4ChapterHolder {
     // QT chapter tracks always start at media time 0. If the first chapter has a
     // non-zero start time, prepend a dummy chapter at time 0 with an empty title.
     const workingChapters: Mp4Chapter[] = [...this._chapters];
-    if (workingChapters.length > 0 && workingChapters[0].startTime > 0) {
+    const leadMs = workingChapters[0]?.startTime ?? 0;
+    if (leadMs > 0) {
       workingChapters.unshift({ title: "", startTime: 0 });
     }
 
@@ -947,11 +961,13 @@ export class QtChapters extends Mp4ChapterHolder {
     // Measure the chapter track before building its final text sample offsets.
     const trakMeasure = buildChapterTrak(
       chapterTrackId, timescale, durationMs, workingChapters, sampleSizes, 0, movieInfo.duration,
+      movieInfo.timescale, leadMs,
     );
     const totalInsert = refPayload.length + trakMeasure.length;
     const textDataOffset = await stream.length() + totalInsert + 8;
     const trakAtom = buildChapterTrak(
       chapterTrackId, timescale, durationMs, workingChapters, sampleSizes, textDataOffset, movieInfo.duration,
+      movieInfo.timescale, leadMs,
     );
 
     // Insert the chapter track first. The original audio offset tables between
