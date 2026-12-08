@@ -130,13 +130,13 @@ export class MatroskaChapters {
     // belonging to an implicit default edition.
     const orphanChapters: Chapter[] = [];
 
-    for (const edEl of editionEls) {
+    for (const edEl of editionEls ?? []) {
       if (edEl.id === EbmlId.ChapterAtom) {
         const chapter = await MatroskaChapters.parseChapter(stream, edEl);
-        orphanChapters.push(chapter);
+        if (chapter) orphanChapters.push(chapter);
       } else if (edEl.id === EbmlId.EditionEntry) {
         const edition = await MatroskaChapters.parseEdition(stream, edEl);
-        chapters._editions.push(edition);
+        if (edition) chapters._editions.push(edition);
       }
     }
 
@@ -160,7 +160,7 @@ export class MatroskaChapters {
   private static async parseEdition(
     stream: IOStream,
     edEl: EbmlElement,
-  ): Promise<ChapterEdition> {
+  ): Promise<ChapterEdition | null> {
     const edition: ChapterEdition = {
       uid: 0,
       isDefault: false,
@@ -168,6 +168,7 @@ export class MatroskaChapters {
       chapters: [],
     };
     const children = await readChildElements(stream, edEl.offset + edEl.headSize, edEl.dataSize);
+    if (!children) return null;
     for (const child of children) {
       switch (child.id) {
         case EbmlId.EditionUID:
@@ -181,7 +182,7 @@ export class MatroskaChapters {
           break;
         case EbmlId.ChapterAtom: {
           const chapter = await MatroskaChapters.parseChapter(stream, child);
-          edition.chapters.push(chapter);
+          if (chapter) edition.chapters.push(chapter);
           break;
         }
       }
@@ -195,7 +196,7 @@ export class MatroskaChapters {
   private static async parseChapter(
     stream: IOStream,
     atomEl: EbmlElement,
-  ): Promise<Chapter> {
+  ): Promise<Chapter | null> {
     const chapter: Chapter = {
       uid: 0,
       timeStart: 0,
@@ -204,6 +205,7 @@ export class MatroskaChapters {
       displays: [],
     };
     const children = await readChildElements(stream, atomEl.offset + atomEl.headSize, atomEl.dataSize);
+    if (!children) return null;
     for (const child of children) {
       switch (child.id) {
         case EbmlId.ChapterUID:
@@ -220,7 +222,7 @@ export class MatroskaChapters {
           break;
         case EbmlId.ChapterDisplay: {
           const display = await MatroskaChapters.parseDisplay(stream, child);
-          chapter.displays.push(display);
+          if (display) chapter.displays.push(display);
           break;
         }
       }
@@ -237,13 +239,14 @@ export class MatroskaChapters {
   private static async parseDisplay(
     stream: IOStream,
     displayEl: EbmlElement,
-  ): Promise<ChapterDisplay> {
+  ): Promise<ChapterDisplay | null> {
     const display: ChapterDisplay = { string: "", language: "" };
     const children = await readChildElements(
       stream,
       displayEl.offset + displayEl.headSize,
       displayEl.dataSize,
     );
+    if (!children) return null;
     for (const child of children) {
       switch (child.id) {
         case EbmlId.ChapString:

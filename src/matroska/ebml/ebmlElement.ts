@@ -204,17 +204,25 @@ export async function findElement(stream: IOStream, targetId: number, maxOffset:
 }
 
 /**
- * Read all child elements within a master element's data range.
+ * Read the children of an EBML master. A broken child header invalidates this master,
+ * not its siblings. In that case, return null and leave the stream at the master's end.
  */
-export async function readChildElements(stream: IOStream, parentDataOffset: number, parentDataSize: number): Promise<EbmlElement[]> {
+export async function readChildElements(stream: IOStream, parentDataOffset: number, parentDataSize: number): Promise<EbmlElement[] | null> {
   const endOffset = parentDataOffset + parentDataSize;
   const children: EbmlElement[] = [];
   await stream.seek(parentDataOffset, Position.Beginning);
   while ((await stream.tell()) < endOffset) {
     const element = await readElement(stream, endOffset);
-    if (!element) break;
-    children.push(element);
+    if (!element) {
+      await stream.seek(endOffset, Position.Beginning);
+      return null;
+    }
     await skipElement(stream, element);
+    if ((element.id === EbmlId.Duration || element.id === EbmlId.SamplingFrequency)
+        && element.dataSize !== 0 && element.dataSize !== 4 && element.dataSize !== 8) {
+      continue;
+    }
+    children.push(element);
   }
   return children;
 }

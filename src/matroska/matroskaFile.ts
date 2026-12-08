@@ -530,7 +530,7 @@ export class MatroskaFile extends File {
     const seekDataOffset = this._seekHeadEl.offset + this._seekHeadEl.headSize;
     const children = await readChildElements(this._stream, seekDataOffset, this._seekHeadEl.dataSize);
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       if (child.id === EbmlId.Seek) {
         const entry = await this.readSeekFields(child);
         if (entry) result.set(entry.id, entry.position);
@@ -855,6 +855,10 @@ export class MatroskaFile extends File {
         header.offset + header.headSize,
         header.dataSize,
       );
+      if (!headerChildren) {
+        this._valid = false;
+        return;
+      }
       for (const child of headerChildren) {
         switch (child.id) {
           case EbmlId.DocType:
@@ -903,8 +907,8 @@ export class MatroskaFile extends File {
       if (!el) break;
 
       if (el.id === EbmlId.SeekHead) {
+        if (!await this.parseSeekHead(segmentDataOffset, el, elementPositions)) continue;
         this._seekHeadEl = el;
-        await this.parseSeekHead(segmentDataOffset, el, elementPositions);
         // Check if the element immediately after SeekHead is a Void (SeekHead padding)
         const afterSeekHead = el.offset + el.headSize + el.dataSize;
         await this._stream.seek(afterSeekHead, Position.Beginning);
@@ -1138,15 +1142,17 @@ export class MatroskaFile extends File {
     segmentDataOffset: number,
     seekHeadEl: EbmlElement,
     positions: Map<number, number>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const dataOffset = seekHeadEl.offset + seekHeadEl.headSize;
     const children = await readChildElements(this._stream, dataOffset, seekHeadEl.dataSize);
 
+    if (!children) return false;
     for (const child of children) {
       if (child.id === EbmlId.Seek) {
         await this.parseSeekEntry(segmentDataOffset, child, positions);
       }
     }
+    return true;
   }
 
   /**
@@ -1171,7 +1177,7 @@ export class MatroskaFile extends File {
     const children = await readChildElements(this._stream, seekEl.offset + seekEl.headSize, seekEl.dataSize);
     let id = 0;
     let position: number | undefined;
-    for (const child of children) {
+    for (const child of children ?? []) {
       if (child.id === EbmlId.SeekID && id === 0 && child.dataSize === 4) {
         id = await readUintValue(this._stream, child);
       } else if (child.id === EbmlId.SeekPosition && position === undefined && child.dataSize <= 8) {
@@ -1200,7 +1206,7 @@ export class MatroskaFile extends File {
     let duration = 0;
     let title = "";
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       switch (child.id) {
         case EbmlId.TimestampScale:
           timestampScale = await readUintValue(this._stream, child);
@@ -1238,7 +1244,7 @@ export class MatroskaFile extends File {
 
     let foundAudioTrack = false;
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       if (child.id === EbmlId.TrackEntry) {
         await this.parseTrackEntry(child, foundAudioTrack);
         if (!foundAudioTrack && this._properties!.codecName) {
@@ -1260,7 +1266,7 @@ export class MatroskaFile extends File {
     let trackType = 0;
     let codecId = "";
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       switch (child.id) {
         case EbmlId.TrackType:
           trackType = await readUintValue(this._stream, child);
@@ -1276,7 +1282,7 @@ export class MatroskaFile extends File {
       this._properties!.setCodecName(codecId);
 
       // Parse Audio sub-element
-      for (const child of children) {
+      for (const child of children ?? []) {
         if (child.id === EbmlId.Audio) {
           await this.parseAudioElement(child);
           break;
@@ -1294,7 +1300,7 @@ export class MatroskaFile extends File {
     const dataOffset = audioEl.offset + audioEl.headSize;
     const children = await readChildElements(this._stream, dataOffset, audioEl.dataSize);
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       switch (child.id) {
         case EbmlId.SamplingFrequency: {
           const freq = await readFloatValue(this._stream, child);

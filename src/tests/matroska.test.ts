@@ -1,11 +1,12 @@
 import { createHash } from "crypto";
 import { readFileSync } from "fs";
 import { resolve } from "path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FileRef } from "../fileRef.js";
 import {
   EbmlId,
   combineByteVectors,
+  readChildElements,
   readElement,
   renderEbmlElement,
   renderStringElement,
@@ -33,6 +34,18 @@ async function openMatroskaFile(
 }
 
 describe("Matroska", () => {
+  it("resumes at the next EBML element after a child header read fails", async () => {
+    // TypeScript-only test: inject an IO read failure without modifying the media bytes.
+    const child = renderStringElement(EbmlId.Title, "first");
+    const next = renderStringElement(EbmlId.Title, "second");
+    const stream = new ByteVectorStream(combineByteVectors([child, next]));
+    const read = vi.spyOn(stream, "readBlock").mockResolvedValueOnce(new ByteVector());
+    expect(await readChildElements(stream, 0, child.length)).toBeNull();
+    expect(await stream.tell()).toBe(child.length);
+    read.mockRestore();
+    expect(await readElement(stream)).toMatchObject({ id: EbmlId.Title, dataSize: 6 });
+  });
+
   describe("Properties", () => {
     it("reads tracks and duration without the optional SeekHead", async () => {
     // TypeScript-only test

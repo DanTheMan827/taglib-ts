@@ -624,7 +624,7 @@ export class MatroskaTag extends Tag {
     const dataOffset = tagsElement.offset + tagsElement.headSize;
     const tagElements = await readChildElements(stream, dataOffset, tagsElement.dataSize);
 
-    for (const tagEl of tagElements) {
+    for (const tagEl of tagElements ?? []) {
       if (tagEl.id === EbmlId.Tag) {
         await tag.parseTagElement(stream, tagEl);
       }
@@ -639,7 +639,7 @@ export class MatroskaTag extends Tag {
     const dataOffset = attachmentsElement.offset + attachmentsElement.headSize;
     const children = await readChildElements(stream, dataOffset, attachmentsElement.dataSize);
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       if (child.id === EbmlId.AttachedFile) {
         await this.parseAttachedFile(stream, child);
       }
@@ -658,11 +658,11 @@ export class MatroskaTag extends Tag {
     let targetTypeValue = TargetTypeValue.None;
     const uids: TargetUids = { trackUid: 0, editionUid: 0, chapterUid: 0, attachmentUid: 0 };
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       if (child.id !== EbmlId.Targets) continue;
       const targetChildren = await readChildElements(stream,
         child.offset + child.headSize, child.dataSize);
-      for (const tc of targetChildren) {
+      for (const tc of targetChildren ?? []) {
         if (tc.id === EbmlId.TargetTypeValue) {
           targetTypeValue = (await readUintValue(stream, tc)) as TargetTypeValue;
           continue;
@@ -677,7 +677,7 @@ export class MatroskaTag extends Tag {
       }
     }
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       if (child.id === EbmlId.SimpleTag) {
         await this.parseSimpleTag(stream, child, targetTypeValue, uids);
       }
@@ -706,7 +706,7 @@ export class MatroskaTag extends Tag {
     let language = "und";
     let defaultLanguageFlag = true;
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       switch (child.id) {
         case EbmlId.TagName:
           name = await readStringValue(stream, child);
@@ -752,6 +752,7 @@ export class MatroskaTag extends Tag {
   private async parseAttachedFile(stream: IOStream, element: EbmlElement): Promise<void> {
     const dataOffset = element.offset + element.headSize;
     const children = await readChildElements(stream, dataOffset, element.dataSize);
+    if (!children) return;
 
     let description = "";
     let fileName = "";
