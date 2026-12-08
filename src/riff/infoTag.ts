@@ -1,5 +1,6 @@
 /** @packageDocumentation RIFF INFO tag implementation. Reads and writes metadata stored in a LIST/INFO chunk. */
 
+import { decodeCharset, LATIN1_CODE_PAGE, supportsCodePage, UTF8_CODE_PAGE } from "../toolkit/charset.js";
 import { ByteVector, StringType } from "../byteVector.js";
 import { Tag } from "../tag.js";
 import { PropertyMap } from "../toolkit/propertyMap.js";
@@ -52,6 +53,14 @@ const PROPERTY_TO_INFO: ReadonlyMap<string, string> = new Map([
 export class RiffInfoTag extends Tag {
   /** Internal map from uppercase INFO chunk IDs to their string values. */
   private _fields: Map<string, string> = new Map();
+  /** Assumed code page for files without a declaration; zero uses Latin-1. */
+  private static codePage = 0;
+
+  /** The fallback code page for files that do not declare one. */
+  static get assumedCodePage(): number { return RiffInfoTag.codePage; }
+  static set assumedCodePage(page: number) {
+    if (page === 0 || supportsCodePage(page)) RiffInfoTag.codePage = page;
+  }
 
   // ---------------------------------------------------------------------------
   // Tag abstract property implementations
@@ -175,8 +184,12 @@ export class RiffInfoTag extends Tag {
    * @param data - Raw bytes of the INFO chunk body.
    * @returns A new {@link RiffInfoTag} populated with the parsed fields.
    */
-  static readFrom(data: ByteVector): RiffInfoTag {
+  static readFrom(data: ByteVector, declaredCodePage = 0): RiffInfoTag {
     const tag = new RiffInfoTag();
+    const requested = declaredCodePage || RiffInfoTag.codePage;
+    const codePage = supportsCodePage(requested) ? requested : LATIN1_CODE_PAGE;
+    const assumedUtf8 = declaredCodePage === 0 && requested === UTF8_CODE_PAGE;
+    const utf8Check = assumedUtf8 ? new TextDecoder("utf-8", { fatal: true }) : undefined;
     let pos = 0;
 
     while (pos + 8 <= data.length) {
@@ -196,7 +209,13 @@ export class RiffInfoTag extends Tag {
           break;
         }
       }
-      const value = data.mid(pos, strLen).toString(StringType.UTF8);
+      const raw = data.mid(pos, strLen);
+      let charset = codePage;
+      if (utf8Check) {
+        try { utf8Check.decode(raw.data); }
+        catch { charset = LATIN1_CODE_PAGE; }
+      }
+      const value = decodeCharset(raw, charset);
       if (value !== "") {
         tag._fields.set(id.toUpperCase(), value);
       }
@@ -318,7 +337,7 @@ export class RiffInfoTag extends Tag {
   render(): ByteVector {
     const result = new ByteVector();
 
-    for (const [id, value] of this._fields) {
+    for (const [id, value] of [...this._fields].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
       // Pad id to exactly 4 bytes
       const idStr = id.padEnd(4, " ").substring(0, 4);
       const idBytes = ByteVector.fromString(idStr, StringType.Latin1);

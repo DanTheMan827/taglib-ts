@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RiffInfoTag } from "../riff/infoTag.js";
 import { WavFile } from "../riff/wav/wavFile.js";
 import { ByteVector, StringType } from "../byteVector.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
@@ -6,6 +7,39 @@ import { ReadStyle } from "../toolkit/types.js";
 import { openTestStream, readTestDataBV } from "./testHelper.js";
 
 describe("WAV", () => {
+  it("defaults undeclared INFO to Latin-1 and writes a UTF-8 CSET on save", async () => {
+    // C++: test_wav.cpp – TestWAV::testInfoLatin1SaveAsUtf8
+    const stream = new ByteVectorStream(readTestDataBV("empty.wav"));
+    const file = await WavFile.open(stream);
+    const info = ByteVector.fromString("INFOICMT", StringType.Latin1);
+    info.append(ByteVector.fromUInt(5, false));
+    info.append(new ByteVector(Uint8Array.of(0x43, 0x61, 0x66, 0xe9, 0, 0)));
+    await file.setChunkData("LIST", info);
+    const parsed = await WavFile.open(stream);
+    expect(parsed.infoTag?.comment).toBe("Café");
+    parsed.infoTag!.album = "Été";
+    expect(await parsed.save()).toBe(true);
+    const saved = await WavFile.open(stream);
+    const cset = Array.from({ length: saved.chunkCount }, (_, i) => i).find(i => saved.chunkName(i) === "CSET")!;
+    expect((await saved.chunkData(cset)).toUShort(0, false)).toBe(65001);
+    expect(saved.infoTag?.album).toBe("Été");
+    expect(saved.infoTag?.comment).toBe("Café");
+  });
+
+  it("uses Latin-1 when undeclared bytes contradict an assumed UTF-8 code page", () => {
+    // C++: test_wav.cpp – TestWAV::testInfoAssumedUtf8FallsBackToLatin1
+    const initial = RiffInfoTag.assumedCodePage;
+    try {
+      RiffInfoTag.assumedCodePage = 65001;
+      const field = ByteVector.fromString("ICMT", StringType.Latin1);
+      field.append(ByteVector.fromUInt(4, false));
+      field.append(new ByteVector(Uint8Array.of(0x43, 0x61, 0x66, 0xe9)));
+      expect(RiffInfoTag.readFrom(field).comment).toBe("Café");
+    } finally {
+      RiffInfoTag.assumedCodePage = initial;
+    }
+  });
+
   it("writes RF64 tags without overwriting the size sentinel", async () => {
     // C++: test_wav.cpp – TestWAV::testRF64Save
     const stream = new ByteVectorStream(readTestDataBV("rf64.wav"));
@@ -255,7 +289,7 @@ describe("WAV", () => {
     expect(f.infoTag?.title).toBe("Title1");
 
     await f.save();
-    expect(await f.fileLength()).toBe(15898);
+    expect(await f.fileLength()).toBe(15914); // UTF-8 INFO now includes a 16-byte CSET chunk.
     expect(await f.find(ByteVector.fromString("Title2"))).toBe(-1);
   });
 
