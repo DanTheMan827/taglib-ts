@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Mp4File } from "../mp4/mp4File.js";
+import { Mp4Item } from "../mp4/mp4Tag.js";
 import type { Mp4Chapter } from "../mp4/mp4Chapter.js";
 import { Mp4ChapterHolder, chaptersEqual } from "../mp4/mp4Chapter.js";
 import type { IOStream } from "../toolkit/ioStream.js";
@@ -39,6 +40,16 @@ async function openMutableMp4File(filename: string): Promise<{ file: Mp4File; st
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("round-trips a 64-bit Apple Music catalog ID", async () => {
+    // C++: test_mp4.cpp – TestMP4::testMiscItems
+    const { file, stream } = await openMutableMp4File("no-tags.m4a");
+    file.tag()!.setItem("cnID", Mp4Item.fromLongLong(9876543210n));
+    expect(await file.save()).toBe(true);
+    await stream.seek(0);
+    const reopened = await Mp4File.open(stream);
+    expect(reopened.tag()!.item("cnID")!.toLongLong()).toBe(9876543210n);
+  });
+
   it("should read has-tags file", async () => {
     // C++: test_mp4.cpp – TestMP4::testHasTag
     const f = await openMp4File("has-tags.m4a");

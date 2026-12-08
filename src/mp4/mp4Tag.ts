@@ -122,7 +122,7 @@ const NAME_HANDLER_MAP = new Map<string, ItemHandlerType>([
   ["rate", ItemHandlerType.TextOrInt],
   ["tvsn", ItemHandlerType.UInt],
   ["tves", ItemHandlerType.UInt],
-  ["cnID", ItemHandlerType.UInt],
+  ["cnID", ItemHandlerType.LongLong],
   ["sfID", ItemHandlerType.UInt],
   ["atID", ItemHandlerType.UInt],
   ["geID", ItemHandlerType.UInt],
@@ -544,7 +544,13 @@ function parseUInt(name: string, bytes: ByteVector): [string, Mp4Item] {
 
 function parseLongLong(name: string, bytes: ByteVector): [string, Mp4Item] {
   const data = parseDataVectors(bytes);
-  if (data.length > 0) return [name, Mp4Item.fromLongLong(data[0].toLongLong())];
+  if (data.length > 0) {
+    // Older encoders stored the catalog ID as a 32-bit integer.
+    if (name === "cnID" && data[0].length === 4) {
+      return [name, Mp4Item.fromLongLong(BigInt(data[0].toUInt()))];
+    }
+    return [name, Mp4Item.fromLongLong(data[0].toLongLong())];
+  }
   return [name, Mp4Item.invalid()];
 }
 
@@ -861,8 +867,11 @@ function itemFromProperty(
       return [name, Mp4Item.fromInt(parseInt(values[0], 10) || 0)];
     case ItemHandlerType.UInt:
       return [name, Mp4Item.fromUInt(parseInt(values[0], 10) || 0)];
-    case ItemHandlerType.LongLong:
-      return [name, Mp4Item.fromLongLong(BigInt(parseInt(values[0], 10) || 0))];
+    case ItemHandlerType.LongLong: {
+      const decimal = /^[+-]?\d+/.exec(values[0].trim())?.[0];
+      const number = decimal ? BigInt(decimal) : 0n;
+      return [name, Mp4Item.fromLongLong(BigInt.asIntN(64, number))];
+    }
     case ItemHandlerType.Byte:
       return [name, Mp4Item.fromByte(parseInt(values[0], 10) || 0)];
     case ItemHandlerType.Bool:
