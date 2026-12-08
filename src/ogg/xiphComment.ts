@@ -152,11 +152,12 @@ export class XiphComment extends Tag {
     const tag = new XiphComment();
     let pos = offset;
 
-    if (pos + 4 > data.length) return tag;
+    if (pos < 0 || data.length - pos < 8) return tag;
     const vendorLen = data.toUInt(pos, false);
     pos += 4;
 
-    if (vendorLen > 0 && pos + vendorLen <= data.length) {
+    if (vendorLen > data.length - pos) return tag;
+    if (vendorLen > 0) {
       tag._vendorId = data.mid(pos, vendorLen).toString(StringType.UTF8);
     }
     pos += vendorLen;
@@ -164,6 +165,7 @@ export class XiphComment extends Tag {
     if (pos + 4 > data.length) return tag;
     const count = data.toUInt(pos, false);
     pos += 4;
+    if (count > 50_000 || count > Math.floor((data.length - pos) / 4)) return tag;
 
     for (let i = 0; i < count; i++) {
       if (pos + 4 > data.length) break;
