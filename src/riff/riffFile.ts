@@ -5,6 +5,8 @@ import { File } from "../file.js";
 import type { offset_t } from "../toolkit/types.js";
 import type { IOStream } from "../toolkit/ioStream.js";
 
+const MAX_RIFF_CHUNK_COUNT = 50_000;
+
 /**
  * Returns `true` if every byte in the four-character chunk name is a printable
  * ASCII character (>= 0x20), matching C++ `RIFF::File::isValidChunkName()`.
@@ -277,6 +279,11 @@ export abstract class RiffFile extends File {
     const fileLen = await this.fileLength();
 
     while (pos + 8 <= fileLen) {
+      if (this._chunks.length >= MAX_RIFF_CHUNK_COUNT) {
+        this._valid = false;
+        return;
+      }
+
       await this.seek(pos);
       const chunkHeader = await this.readBlock(8);
       if (chunkHeader.length < 8) break;
