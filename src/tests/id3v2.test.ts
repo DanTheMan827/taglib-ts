@@ -1,3 +1,4 @@
+import { PropertyMap } from "../toolkit/propertyMap.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ByteVector, StringType } from "../byteVector.js";
@@ -1488,5 +1489,58 @@ describe("ID3v2", () => {
       tag.removeFrame(frame);
       expect(tag.artist).toBe("");
     });
+  });
+});
+
+describe("ID3v2 properties spread over frames", () => {
+  function addComment(tag: Id3v2Tag, language: string, text: string): CommentsFrame {
+    const frame = new CommentsFrame(StringType.Latin1);
+    frame.language = ByteVector.fromString(language, StringType.Latin1);
+    frame.text = text;
+    tag.addFrame(frame);
+    return frame;
+  }
+
+  it("keeps unchanged comments, including language and frame identity", () => {
+    // C++: TestID3v2::testSetPropertiesKeepsSpreadFrames (upstream 53a80ba1).
+    const tag = new Id3v2Tag();
+    const eng = addComment(tag, "eng", "hello");
+    const deu = addComment(tag, "deu", "hallo");
+    expect(tag.properties().get("COMMENT")).toEqual(["hello", "hallo"]);
+    tag.setProperties(tag.properties());
+    expect(tag.frameListByFrameId("COMM")[0]).toBe(eng);
+    expect(tag.frameListByFrameId("COMM")[1]).toBe(deu);
+    expect(eng.language.toString(StringType.Latin1)).toBe("eng");
+    expect(deu.language.toString(StringType.Latin1)).toBe("deu");
+    expect(tag.frameListByFrameId("TXXX")).toEqual([]);
+  });
+
+  it("keeps a matching single frame or rewrites a changed multi-value list once", () => {
+    const tag = new Id3v2Tag();
+    const eng = addComment(tag, "eng", "hello");
+    addComment(tag, "deu", "hallo");
+    const properties = new PropertyMap();
+    properties.replace("COMMENT", ["hello"]);
+    tag.setProperties(properties);
+    expect(tag.frameListByFrameId("COMM")).toEqual([eng]);
+    expect(tag.frameListByFrameId("TXXX")).toEqual([]);
+    properties.replace("COMMENT", ["a", "b"]);
+    tag.setProperties(properties);
+    expect(tag.frameListByFrameId("COMM")).toEqual([]);
+    expect(tag.frameListByFrameId("TXXX")).toHaveLength(1);
+    expect(tag.properties().get("COMMENT")).toEqual(["a", "b"]);
+  });
+
+  it("keeps mixed frame types in their original order", () => {
+    const tag = new Id3v2Tag();
+    const custom = new UserTextIdentificationFrame();
+    custom.fieldList = ["COMMENT", "first"];
+    tag.addFrame(custom);
+    const comment = addComment(tag, "eng", "second");
+    expect(tag.properties().get("COMMENT")).toEqual(["first", "second"]);
+    tag.setProperties(tag.properties());
+    expect(tag.frameList[0]).toBe(custom);
+    expect(tag.frameList[1]).toBe(comment);
+    expect(tag.properties().get("COMMENT")).toEqual(["first", "second"]);
   });
 });

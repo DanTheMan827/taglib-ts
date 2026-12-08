@@ -522,162 +522,113 @@ export class Id3v2Tag extends Tag {
   // ---------------------------------------------------------------------------
 
   /**
-   * Returns a `PropertyMap` built from all frames in the tag.
-   * Text frames are mapped using {@link frameIdToProperty}; TXXX/COMM/USLT/WXXX/UFID
-   * frames receive special handling.
-   *
+   * Translate a single frame into its property name and ordered values.
+   * @param frame - Frame supplying the property.
+   * @returns A single property entry, or undefined when it is not representable.
+   */
+  private frameProperty(frame: Id3v2Frame): [string, string[]] | undefined {
+    const frameId = frame.header.frameId.toString(StringType.Latin1);
+    const propName = frameIdToProperty.get(frameId);
+
+    if (frame instanceof UserTextIdentificationFrame) {
+      const values = frame.fieldList.slice(1);
+      return frame.description && values.length ? [frame.description.toUpperCase(), values] : undefined;
+    }
+    if (frame instanceof UniqueFileIdentifierFrame &&
+      frame.owner === "http://musicbrainz.org" && frame.identifier.length > 0) {
+      return ["MUSICBRAINZ_TRACKID", [frame.identifier.toString(StringType.Latin1)]];
+    }
+    if (frame instanceof CommentsFrame && frame.text) return ["COMMENT", [frame.text]];
+    if (frame instanceof UnsynchronizedLyricsFrame && frame.text) return ["LYRICS", [frame.text]];
+    if (frame instanceof UserUrlLinkFrame && frame.description && frame.url) {
+      return [frame.description.toUpperCase(), [frame.url]];
+    }
+    if (propName && frame instanceof TextIdentificationFrame && frame.fieldList.length > 0) {
+      return [propName, frameId === "TCON" ? frame.fieldList.map(genreFieldValue) : frame.fieldList];
+    }
+    return undefined;
+  }
+
+  /**
+   * Returns metadata properties in frame order, combining values shared by several frames.
    * @returns The populated property map.
    */
   override properties(): PropertyMap {
     const map = new PropertyMap();
-
     for (const frame of this._frames) {
+      const property = this.frameProperty(frame);
+      if (property) {
+        map.insert(...property);
+        continue;
+      }
       const frameId = frame.header.frameId.toString(StringType.Latin1);
-      const propName = frameIdToProperty.get(frameId);
-
-      if (frameId === "TXXX" && frame instanceof UserTextIdentificationFrame) {
-        const desc = frame.description;
-        if (desc) {
-          const values = frame.text ? [frame.text] : [];
-          if (values.length > 0) {
-            map.replace(desc.toUpperCase(), values);
-          }
-        }
-        continue;
-      }
-
-      if (frameId === "UFID" && frame instanceof UniqueFileIdentifierFrame) {
-        if (frame.owner === "http://musicbrainz.org") {
-          const id = frame.identifier;
-          if (id && id.length > 0) {
-            map.replace("MUSICBRAINZ_TRACKID", [id.toString(StringType.Latin1)]);
-          }
-        }
-        continue;
-      }
-
-      if (frameId === "COMM" && frame instanceof CommentsFrame) {
-        const text = frame.text;
-        if (text) {
-          const existing = map.get("COMMENT");
-          if (existing) {
-            existing.push(text);
-          } else {
-            map.replace("COMMENT", [text]);
-          }
-        }
-        continue;
-      }
-
-      if (frameId === "USLT" && frame instanceof UnsynchronizedLyricsFrame) {
-        const text = frame.text;
-        if (text) {
-          map.replace("LYRICS", [text]);
-        }
-        continue;
-      }
-
-      if (frameId === "WXXX" && frame instanceof UserUrlLinkFrame) {
-        const desc = frame.description;
-        const url = frame.url;
-        if (desc && url) {
-          map.replace(desc.toUpperCase(), [url]);
-        }
-        continue;
-      }
-
-      if (propName && frame instanceof TextIdentificationFrame) {
-        const text = frame.text;
-        if (text) {
-          if (frameId === "TCON") {
-            map.replace(propName, frame.fieldList.map(genreFieldValue));
-          } else {
-            map.replace(propName, [text]);
-          }
-        }
-        continue;
-      }
-
-      if (!propName) {
+      if (!frameIdToProperty.has(frameId) && !["TXXX", "UFID", "COMM", "USLT", "WXXX"].includes(frameId)) {
         map.addUnsupportedData(frameId);
       }
     }
-
     return map;
   }
 
   /**
-   * Replaces the tag's frames with those derived from the given `PropertyMap`.
-   * Unknown properties are written as TXXX frames.
-   *
+   * Apply properties without rewriting frames when their combined values are unchanged.
    * @param properties - The property map to apply.
-   * @returns A `PropertyMap` containing properties that could not be stored.
+   * @returns A property map containing values that could not be stored.
    */
   override setProperties(properties: PropertyMap): PropertyMap {
-    const unsupported = new PropertyMap();
-
-    // Remove frames for properties we're going to set
-    for (const [key] of properties.entries()) {
-      const frameId = propertyToFrameId.get(key);
-      if (frameId) {
-        this.removeFrames(frameId);
-      } else if (key === "COMMENT") {
-        this.removeFrames("COMM");
-      } else if (key === "LYRICS") {
-        this.removeFrames("USLT");
-      } else if (key === "MUSICBRAINZ_TRACKID") {
-        this.removeFrames("UFID");
-      }
+    const groups = new Map<string, Array<{ frame: Id3v2Frame; values: string[] }>>();
+    for (const frame of this._frames) {
+      const property = this.frameProperty(frame);
+      if (!property) continue;
+      const [key, values] = property;
+      const group = groups.get(key) ?? [];
+      group.push({ frame, values });
+      groups.set(key, group);
     }
 
-    for (const [key, values] of properties.entries()) {
-      if (values.length === 0) continue;
+    const equalValues = (a: string[], b: string[]): boolean =>
+      a.length === b.length && a.every((value, i) => value === b[i]);
 
+    for (const [key, values] of properties.entries()) {
+      const group = groups.get(key) ?? [];
       const frameId = propertyToFrameId.get(key);
+      // The native frame grouping handles TIPL/TMCL separately.
+      if (frameId !== "TIPL" && frameId !== "TMCL" &&
+        equalValues(group.flatMap(entry => entry.values), values)) continue;
+
+      const preferred = values.length ? group.find(entry => equalValues(entry.values, values)) : undefined;
+      for (const entry of group) {
+        if (entry !== preferred) this.removeFrame(entry.frame);
+      }
+      if (preferred || values.length === 0) continue;
 
       if (frameId) {
         const frame = new TextIdentificationFrame(
           ByteVector.fromString(frameId, StringType.Latin1),
           Id3v2FrameFactory.instance.defaultTextEncoding,
         );
+        frame.fieldList = values.slice();
+        this.addFrame(frame);
+      } else if (key === "COMMENT" && values.length === 1) {
+        const frame = new CommentsFrame(Id3v2FrameFactory.instance.defaultTextEncoding);
         frame.text = values[0];
         this.addFrame(frame);
-        continue;
-      }
-
-      if (key === "COMMENT") {
-        for (const val of values) {
-          const frame = new CommentsFrame(Id3v2FrameFactory.instance.defaultTextEncoding);
-          frame.text = val;
-          this.addFrame(frame);
-        }
-        continue;
-      }
-
-      if (key === "LYRICS") {
+      } else if (key === "LYRICS" && values.length === 1) {
         const frame = new UnsynchronizedLyricsFrame(Id3v2FrameFactory.instance.defaultTextEncoding);
         frame.text = values[0];
         this.addFrame(frame);
-        continue;
-      }
-
-      if (key === "MUSICBRAINZ_TRACKID") {
-        const frame = new UniqueFileIdentifierFrame(
+      } else if (key === "MUSICBRAINZ_TRACKID" && values.length === 1) {
+        this.addFrame(new UniqueFileIdentifierFrame(
           "http://musicbrainz.org",
           ByteVector.fromString(values[0], StringType.Latin1),
-        );
+        ));
+      } else {
+        const frame = new UserTextIdentificationFrame();
+        frame.fieldList = [key, ...values];
         this.addFrame(frame);
-        continue;
       }
-
-      // Try as TXXX
-      const txxx = new UserTextIdentificationFrame();
-      txxx.description = key;
-      txxx.text = values[0];
-      this.addFrame(txxx);
     }
 
-    return unsupported;
+    return new PropertyMap();
   }
 
   /**

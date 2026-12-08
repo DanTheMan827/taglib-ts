@@ -5,6 +5,7 @@ import { CombinedTag } from "../combinedTag.js";
 import { File } from "../file.js";
 import { Tag } from "../tag.js";
 import type { IOStream } from "../toolkit/ioStream.js";
+import { PropertyMap } from "../toolkit/propertyMap.js";
 import { type offset_t, Position, ReadStyle, StripTags } from "../toolkit/types.js";
 import { ID3v1Tag } from "./id3v1/id3v1Tag.js";
 import { Id3v2Header } from "./id3v2/id3v2Header.js";
@@ -106,6 +107,20 @@ export class MpegFile extends File {
    */
   tag(): Tag {
     return this._combinedTag;
+  }
+
+  /** Read the property map from the first nonempty tag, matching MPEG TagUnion. */
+  override properties(): PropertyMap {
+    for (const tag of [this._id3v2Tag, this._apeTag, this._id3v1Tag]) {
+      if (tag && !tag.isEmpty) return tag.properties();
+    }
+    return new PropertyMap();
+  }
+
+  /** Set ID3 properties, updating ID3v1 only when that tag is already present. */
+  override setProperties(properties: PropertyMap): PropertyMap {
+    this._id3v1Tag?.setProperties(properties);
+    return this.id3v2Tag(true)!.setProperties(properties);
   }
 
   /**
