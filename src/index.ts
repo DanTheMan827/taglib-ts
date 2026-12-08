@@ -16,6 +16,7 @@ export type { Tags, TagsToWrite, AudioPropertiesInfo, AudioInput } from "./simpl
 export { IOStream } from "./toolkit/ioStream.js";
 export { ByteVectorStream } from "./toolkit/byteVectorStream.js";
 export { ChunkedByteVectorStream } from "./toolkit/chunkedByteVectorStream.js";
+export { DeferredWriteStream } from "./toolkit/deferredWriteStream.js";
 export { BlobStream } from "./toolkit/blobStream.js";
 export { PropertyMap } from "./toolkit/propertyMap.js";
 export { Variant, VariantType } from "./toolkit/variant.js";
