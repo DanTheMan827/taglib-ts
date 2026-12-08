@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { AsfAttribute, AsfAttributeType } from "../asf/asfAttribute.js";
 import { AsfFile } from "../asf/asfFile.js";
@@ -56,6 +57,25 @@ describe("ASF", () => {
     // C++: test_asf.cpp – TestASF::testRead
     const f = await openAsfFile("silence-1.wma");
     expect(f.tag()!.title).toBe("test");
+  });
+
+  it.each([
+    ["silence-1.wma", "7ea519fbe9ffe0d0cbd50297485ee295b09c85cfdd18fc83e0862f4ef351792b"],
+    ["lossless.wma", "607d3f2e6d1bb80afb5ae6b02a725089696d7bdab0033dda0c27d56029b57b11"],
+  ])("edits valid ASF metadata without changing native output for %s", async (filename, nativeDigest) => {
+    // TypeScript-only test, compared against native 04993427 on the same input and edits.
+    const { file, stream } = await openAsfFileCopy(filename);
+    expect(file.isValid).toBe(true);
+    file.tag()!.title = "Native parity";
+    file.tag()!.artist = "Equal artist";
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(nativeDigest);
+
+    await stream.seek(0);
+    const reopened = await AsfFile.open(stream);
+    expect(reopened.isValid).toBe(true);
+    expect(reopened.tag()?.title).toBe("Native parity");
+    expect(reopened.tag()?.artist).toBe("Equal artist");
   });
 
   it("should save multiple values", async () => {

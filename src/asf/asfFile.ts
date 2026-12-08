@@ -157,18 +157,40 @@ class ContentDescriptionObject implements BaseObject {
   }
 }
 
+/** Parse attributes without letting a read run into the next ASF object. */
+async function parseAttributes(file: AsfFile, size: bigint, kind: number): Promise<void> {
+  const start = await file.tell();
+  const fileLength = await file.fileLength();
+  if (size < 26n || start < 0 || start > fileLength || size - 24n > BigInt(fileLength - start)) {
+    file.setFileInvalid();
+    return;
+  }
+
+  const end = start + Number(size - 24n);
+  const count = await readWORD(file);
+  if (!count.ok) {
+    file.setFileInvalid();
+    return;
+  }
+
+  for (let i = 0; i < count.value; i++) {
+    const attribute = new AsfAttribute();
+    const name = await attribute.parse(file, kind, end);
+    if (name === null) {
+      file.setFileInvalid();
+      return;
+    }
+    file._tag!.addAttribute(name, attribute);
+  }
+}
+
 /** Parses/renders the Extended Content Description Object (arbitrary attribute list). */
 class ExtendedContentDescriptionObject implements BaseObject {
   data = new ByteVector();
   attributeData: ByteVector[] = [];
   guid(): ByteVector { return extendedContentDescriptionGuid; }
-  async parse(file: AsfFile): Promise<void> {
-    let count = (await readWORD(file)).value;
-    while (count-- > 0) {
-      const attribute = new AsfAttribute();
-      const name = await attribute.parse(file);
-      file._tag!.addAttribute(name, attribute);
-    }
+  async parse(file: AsfFile, size: bigint): Promise<void> {
+    await parseAttributes(file, size, 0);
   }
   render(): ByteVector {
     this.data = new ByteVector();
@@ -186,13 +208,8 @@ export class MetadataObject implements BaseObject {
   data = new ByteVector();
   attributeData: ByteVector[] = [];
   guid(): ByteVector { return metadataGuid; }
-  async parse(file: AsfFile): Promise<void> {
-    let count = (await readWORD(file)).value;
-    while (count-- > 0) {
-      const attribute = new AsfAttribute();
-      const name = await attribute.parse(file, 1);
-      file._tag!.addAttribute(name, attribute);
-    }
+  async parse(file: AsfFile, size: bigint): Promise<void> {
+    await parseAttributes(file, size, 1);
   }
   render(): ByteVector {
     this.data = new ByteVector();
@@ -211,13 +228,8 @@ export class MetadataLibraryObject implements BaseObject {
   data = new ByteVector();
   attributeData: ByteVector[] = [];
   guid(): ByteVector { return metadataLibraryGuid; }
-  async parse(file: AsfFile): Promise<void> {
-    let count = (await readWORD(file)).value;
-    while (count-- > 0) {
-      const attribute = new AsfAttribute();
-      const name = await attribute.parse(file, 2);
-      file._tag!.addAttribute(name, attribute);
-    }
+  async parse(file: AsfFile, size: bigint): Promise<void> {
+    await parseAttributes(file, size, 2);
   }
   render(): ByteVector {
     this.data = new ByteVector();
@@ -263,6 +275,7 @@ class HeaderExtensionObject implements BaseObject {
         obj = new UnknownObject(uid);
       }
       await obj.parse(file, sizeResult.value);
+      if (!file.isValid) break;
       this.objects.push(obj);
       dataPos += Number(sizeResult.value);
     }
@@ -570,6 +583,7 @@ export class AsfFile extends File {
       }
 
       await obj.parse(this, size);
+      if (!this.isValid) break;
       this._objects.push(obj);
     }
 

@@ -180,9 +180,14 @@ export class AsfAttribute {
   /**
    * Parse an attribute from an ASF file.
    * @param kind 0 = extended content descriptor, 1 = metadata, 2 = metadata library
-   * @returns the attribute name
+   * @param endOffset Exclusive object boundary, when parsing an ASF attribute list.
+   * @returns the attribute name, or null when it cannot fit within the supplied object.
    */
-  async parse(file: File, kind = 0): Promise<string> {
+  async parse(file: File, kind?: number): Promise<string>;
+  async parse(file: File, kind: number, endOffset: number): Promise<string | null>;
+  async parse(file: File, kind = 0, endOffset?: number): Promise<string | null> {
+    if (endOffset !== undefined && endOffset - await file.tell() < (kind === 0 ? 6 : 12)) return null;
+
     let size: number;
     let nameLength: number;
     let name: string;
@@ -192,6 +197,7 @@ export class AsfAttribute {
     if (kind === 0) {
       // Extended content descriptor
       nameLength = (await readWORD(file)).value;
+      if (endOffset !== undefined && nameLength + 4 > endOffset - await file.tell()) return null;
       name = await readString(file, nameLength);
       this._type = (await readWORD(file)).value as AsfAttributeType;
       size = (await readWORD(file)).value;
@@ -205,7 +211,17 @@ export class AsfAttribute {
       nameLength = (await readWORD(file)).value;
       this._type = (await readWORD(file)).value as AsfAttributeType;
       size = (await readDWORD(file)).value;
+      if (endOffset !== undefined && nameLength > endOffset - await file.tell()) return null;
       name = await readString(file, nameLength);
+    }
+
+    if (endOffset !== undefined) {
+      let readSize = size;
+      if (this._type === AsfAttributeType.WordType) readSize = 2;
+      else if (this._type === AsfAttributeType.BoolType) readSize = kind === 0 ? 4 : 2;
+      else if (this._type === AsfAttributeType.DWordType) readSize = 4;
+      else if (this._type === AsfAttributeType.QWordType) readSize = 8;
+      if (Math.max(size, readSize) > endOffset - await file.tell()) return null;
     }
 
     switch (this._type) {
