@@ -5,7 +5,7 @@ import { Tag } from "./tag.js";
 import { AudioProperties } from "./audioProperties.js";
 import { IOStream } from "./toolkit/ioStream.js";
 import { ByteVectorStream } from "./toolkit/byteVectorStream.js";
-import { ByteVector } from "./byteVector.js";
+import { ByteVector, StringType } from "./byteVector.js";
 import { PropertyMap } from "./toolkit/propertyMap.js";
 import { ReadStyle } from "./toolkit/types.js";
 import type { VariantMap } from "./toolkit/variant.js";
@@ -175,13 +175,37 @@ export class FileRef {
       format = await detectOggSubFormat(stream);
     }
 
-    if (!format) {
+    const headerChecked = new Set(["mpeg", "mpc", "wavpack", "ape-file", "trueaudio", "aiff", "wav"]);
+    if (format && headerChecked.has(format)) {
+      let detected = await detectByContent(stream);
+      if (format === "mpeg" && detected === "wav") {
+        // Keep MPEG handling for a WAVE wrapper whose audio uses MPEG layers.
+        await stream.seek(0);
+        const header = await stream.readBlock(24);
+        const codec = header.toUShort(20, false);
+        if (header.mid(12, 4).toString(StringType.Latin1) === "fmt " &&
+          (codec === 0x50 || codec === 0x55)) detected = null;
+      }
+      if (detected && detected !== format) {
+        await stream.seek(0);
+        const byContent = await FileRef.instantiateFormat(detected, stream, readProperties, readStyle);
+        if (byContent?.isValid) return byContent;
+      }
+    } else if (!format) {
       format = await detectByContent(stream);
     }
 
     if (!format) return null;
-
-    return await FileRef.instantiateFormat(format, stream, readProperties, readStyle);
+    await stream.seek(0);
+    const byExtension = await FileRef.instantiateFormat(format, stream, readProperties, readStyle);
+    if (byExtension?.isValid) return byExtension;
+    const detected = await detectByContent(stream);
+    if (detected && detected !== format) {
+      await stream.seek(0);
+      const byContent = await FileRef.instantiateFormat(detected, stream, readProperties, readStyle);
+      if (byContent?.isValid) return byContent;
+    }
+    return byExtension;
   }
 
   /**

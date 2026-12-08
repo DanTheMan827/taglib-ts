@@ -3,6 +3,7 @@
  * Tests save/re-read cycle via FileRef for all supported formats.
  */
 import { describe, expect, it } from "vitest";
+import { MatroskaFile } from "../matroska/matroskaFile.js";
 import { FileRef } from "../fileRef.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { readTestData } from "./testHelper.js";
@@ -74,6 +75,14 @@ async function fileRefSave(filename: string, ext: string): Promise<void> {
 }
 
 describe("FileRef", () => {
+  it("opens Matroska content under an incorrect extension", async () => {
+    // TypeScript-only test
+    const data = new Uint8Array(readTestData("no-tags.mka"));
+    const ref = await FileRef.fromByteArray(data, "renamed.mp3");
+    expect(ref.file()).toBeInstanceOf(MatroskaFile);
+    expect(ref.isValid).toBe(true);
+  });
+
   it("should save and re-read MP3", async () => {
     // C++: test_fileref.cpp – TestFileRef::testMP3
     await fileRefSave("xing", ".mp3");
