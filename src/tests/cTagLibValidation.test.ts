@@ -1285,3 +1285,27 @@ describeIfC("Exact native audio properties after range checking", () => {
     });
   }
 });
+
+describeIfC("XM tracker compatibility", () => {
+  it("reads metadata when the tracker left the sample header size unspecified", async () => {
+    // C++: XM::File::read() in xmfile.cpp (upstream 94f7b5af).
+    const bytes = new Uint8Array(readTestData("test.xm"));
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let instrument = 60 + view.getUint32(60, true);
+    for (let i = 0; i < view.getUint16(70, true); i++) {
+      instrument += view.getUint32(instrument, true) + view.getUint16(instrument + 7, true);
+    }
+    expect(view.getUint16(instrument + 27, true)).toBeGreaterThan(0);
+    expect(view.getUint32(instrument + 29, true)).toBe(40);
+    const standard = validateWithC(bytes, ".xm");
+    view.setUint32(instrument + 29, 0, true);
+    const native = validateWithC(bytes, ".xm");
+    const ref = await FileRef.fromByteArray(bytes, "test.xm");
+    expect(native.valid).toBe(true);
+    expect(native.title).toBe(standard.title);
+    expect(native.comment).toBe(standard.comment);
+    expect(ref.tag()!.title).toBe(native.title);
+    expect(ref.tag()!.comment).toBe(native.comment);
+    expect(ref.audioProperties()!.channels).toBe(native.channels);
+  });
+});

@@ -363,7 +363,8 @@ export class XmFile extends File {
         if (instrumentHeaderSize < inCnt + 4) { this._valid = false; return; }
         const shsData = await this.readBlock(4);
         if (shsData.length < 4) { this._valid = false; return; }
-        const sampleHeaderSize = shsData.toUInt(0, false);
+        // FastTracker-compatible files may omit the size of a 40-byte header.
+        const sampleHeaderSize = shsData.toUInt(0, false) || 40;
 
         // Skip rest of instrument header
         const remaining = instrumentHeaderSize - inCnt - 4;
