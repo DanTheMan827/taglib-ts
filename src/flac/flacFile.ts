@@ -472,7 +472,6 @@ export class FlacFile extends File {
    * carrying either the FLAC foreign-metadata application ID `"riff"` (with
    * an iXML RIFF chunk as payload) or the direct application ID `"iXML"`.
    *
-   * @see {@link setiXMLData}
    * @see {@link hasiXMLData}
    */
   get iXMLData(): string {

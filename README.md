@@ -60,8 +60,7 @@ Use `FileRef` when you need direct access to tags, audio properties, or
 format-specific metadata.
 
 ```ts
-import { FileRef } from '@dantheman827/taglib-ts/fileRef.js';
-import { ReadStyle } from "@dantheman827/taglib-ts/toolkit/types.js";
+import { FileRef, ByteVectorStream } from '@dantheman827/taglib-ts';
 
 const ref = await FileRef.fromBlob(blob, 'track.mp3');
 
@@ -77,7 +76,7 @@ if (ref.isValid) {
     tag.title  = 'Updated Title';
     tag.artist = 'Updated Artist';
   }
-  ref.save(); // writes into the in-memory stream
+  await ref.save(); // writes into the in-memory stream
 
   // Retrieve the modified bytes
   const modified = ref.file()!.stream() as ByteVectorStream;
@@ -265,7 +264,7 @@ for (const [key, values] of map.entries()) {
 import { detectByExtension, detectByContent } from '@dantheman827/taglib-ts/formatDetection.js';
 
 const format = detectByExtension('track.mp3');     // 'mpeg'
-const format2 = detectByContent(stream);            // null | format string
+const format2 = await detectByContent(stream);            // null | format string
 ```
 
 ---
@@ -281,8 +280,8 @@ const format2 = detectByContent(stream);            // null | format string
 | `.opus` | OGG Opus | Vorbis Comment |
 | `.spx` | OGG Speex | Vorbis Comment |
 | `.flac` (in OGG) | OGG FLAC | Vorbis Comment |
-| `.wav` | WAV / RIFF | ID3v2, RIFF Info |
-| `.aif`, `.aiff`, `.aifc` | AIFF | ID3v2 |
+| `.wav` | WAV / RIFF, RF64, BW64 | ID3v2, RIFF Info |
+| `.aif`, `.aiff`, `.aifc` | AIFF | ID3v2, native text chunks |
 | `.mpc` | Musepack (SV4–SV8) | APEv2, ID3v1 |
 | `.wv` | WavPack | APEv2, ID3v1 |
 | `.ape` | Monkey's Audio | APEv2, ID3v1 |
@@ -299,13 +298,31 @@ system access — audio data is passed in as a `Uint8Array` and the (possibly
 modified) bytes are returned as a `Uint8Array`.
 
 ```ts
-import { ByteVectorStream } from "@dantheman827/taglib-ts/toolkit/byteVectorStream.js";
-import { ByteVector } from '@dantheman827/taglib-ts/byteVector.js';
+import { ByteVectorStream, FileRef } from '@dantheman827/taglib-ts';
 
-const bv     = ByteVector.fromByteArray(myUint8Array);
-const stream = new ByteVectorStream(bv);
-const ref    = await FileRef.open(stream);
+const stream = new ByteVectorStream(myUint8Array);
+const ref = await FileRef.open(stream);
 ```
+
+To batch writes against a writable random-access stream, wrap it in a
+`DeferredWriteStream`. The format's `save()` updates the staged view; call
+`commit()` to apply those edits to the backing stream.
+
+```ts
+import { ByteVectorStream, DeferredWriteStream, Mp4File } from '@dantheman827/taglib-ts';
+
+const backing = new ByteVectorStream(myMp4Bytes);
+const edits = new DeferredWriteStream(backing);
+const file = await Mp4File.open(edits);
+if (file.isValid) {
+  file.tag()!.title = 'Updated title';
+  if (!await file.save() || !await edits.commit()) throw new Error('Save failed');
+}
+```
+
+`MatroskaFile.open(stream, true, ReadStyle.Average, { deferAttachments: true })`
+skips attachment payloads during the initial read. Call `await file.loadAttachments()`
+before inspecting or editing them.
 
 ---
 
