@@ -250,18 +250,32 @@ class HeaderExtensionObject implements BaseObject {
   data = new ByteVector();
   objects: BaseObject[] = [];
   guid(): ByteVector { return headerExtensionGuid; }
-  async parse(file: AsfFile): Promise<void> {
+  async parse(file: AsfFile, size: bigint): Promise<void> {
+    // The 24-byte object header precedes 18 reserved bytes and a data size.
+    if (size < 46n) {
+      file.setFileInvalid();
+      return;
+    }
     await file.seek(18, Position.Current);
-    const dataSize = (await readDWORD(file)).value;
+    const { value: dataSize, ok } = await readDWORD(file);
+    if (!ok || BigInt(dataSize) > size - 46n) {
+      file.setFileInvalid();
+      return;
+    }
     let dataPos = 0;
+    let objectCount = 0;
     while (dataPos < dataSize) {
+      if (objectCount++ >= 50_000 || dataSize - dataPos < 24) {
+        file.setFileInvalid();
+        break;
+      }
       const uid = await file.readBlock(16);
       if (uid.length !== 16) {
         file.setFileInvalid();
         break;
       }
       const sizeResult = await readQWORD(file);
-      if (!sizeResult.ok || sizeResult.value < 0n || sizeResult.value > BigInt(dataSize - dataPos)) {
+      if (!sizeResult.ok || sizeResult.value < 24n || sizeResult.value > BigInt(dataSize - dataPos)) {
         file.setFileInvalid();
         break;
       }
