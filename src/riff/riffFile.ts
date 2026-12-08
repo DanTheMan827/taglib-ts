@@ -99,7 +99,7 @@ export abstract class RiffFile extends File {
    * @returns Chunk data size in bytes.
    */
   chunkDataSize(index: number): number {
-    return Math.min(this.chunkDataSize64(index), LONG_FORM_SIZE_SENTINEL);
+    return Math.min(Math.max(0, this.chunkDataSize64(index)), LONG_FORM_SIZE_SENTINEL);
   }
 
   /** Returns a chunk's full data size in bytes, including RF64/BW64 audio larger than 4 GiB. */
