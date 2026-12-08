@@ -1,6 +1,7 @@
 /** @packageDocumentation OGG FLAC file format tests — ported from taglib/tests/test_oggflac.cpp */
 
-import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
 import { OggFlacFile } from "../ogg/flac/oggFlacFile.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { ReadStyle } from "../toolkit/types.js";
@@ -40,6 +41,28 @@ describe("OGG FLAC", () => {
     const stream = openTestStream("segfault.oga");
     const f = await OggFlacFile.open(stream, true, ReadStyle.Average);
     expect(f.isValid).toBe(false);
+  });
+
+  it("uses the aggregate size limit across continued metadata pages", async () => {
+    // TypeScript-only test, with an artificial smaller limit on otherwise valid metadata.
+    const stream = new ByteVectorStream(readTestData("empty_flac.oga"));
+    const text = longText(128 * 1024);
+    const file = await OggFlacFile.open(stream);
+    file.tag()!.title = text;
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("7ea3577ad9eb3db69986b6b114c12fd56442378807aa34baa68f90765b356138");
+    expect((await OggFlacFile.open(stream)).tag()?.title).toBe(text);
+
+    const policy = OggFlacFile.prototype as unknown as { maxPacketAssemblySize(index: number): number };
+    const limit = vi.spyOn(policy, "maxPacketAssemblySize").mockImplementation(index => index === 1 ? 70_000 : Infinity);
+    try {
+      const bounded = await OggFlacFile.open(stream);
+      expect(bounded.isValid).toBe(false);
+      expect((await bounded.packet(1)).isEmpty).toBe(true);
+    } finally {
+      limit.mockRestore();
+    }
   });
 
   it("testSplitPackets", async () => {

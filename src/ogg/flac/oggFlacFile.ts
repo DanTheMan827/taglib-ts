@@ -8,6 +8,8 @@ import { OggFile } from "../oggFile.js";
 import { FlacProperties } from "../../flac/flacProperties.js";
 
 const MAX_OGG_FLAC_METADATA_BLOCK_COUNT = 1024;
+// FLAC uses a 24-bit metadata length; the first packet has mapping and block headers.
+const MAX_OGG_FLAC_METADATA_PACKET_SIZE = (1 << 24) + 17;
 
 /** The 5-byte OGG FLAC identification header prefix: 0x7F + "FLAC". */
 const OGG_FLAC_PREFIX = ByteVector.fromString("\x7FFLAC", StringType.Latin1);
@@ -117,6 +119,13 @@ export class OggFlacFile extends OggFile {
   // Private
   // ---------------------------------------------------------------------------
 
+  protected override maxPacketAssemblySize(index: number, identification?: ByteVector): number {
+    if (index === 0 || (identification && index <= identification.toUShort(7, true))) {
+      return MAX_OGG_FLAC_METADATA_PACKET_SIZE;
+    }
+    return super.maxPacketAssemblySize(index, identification);
+  }
+
   /**
    * Reads tags and (optionally) audio properties from the stream.
    * @param readProperties - Whether to parse audio properties.
@@ -124,6 +133,7 @@ export class OggFlacFile extends OggFile {
    */
   private async read(readProperties: boolean, readStyle: ReadStyle): Promise<void> {
     const headerPacket = await this.packet(0);
+    if (!this.isValid) return;
 
     // Minimum: 5 (prefix) + 2 (versions) + 2 (numHeaders) + 4 (fLaC) + 4 (block header) = 17
     if (headerPacket.length < 17) {
@@ -167,7 +177,10 @@ export class OggFlacFile extends OggFile {
       }
 
       const pkt = await this.packet(i);
-      if (pkt.length < 4) continue;
+      if (pkt.length < 4) {
+        this._valid = false;
+        return;
+      }
       if (pkt.get(0) === 0xff && pkt.get(1) === 0xf8) break;
 
       const blockType = pkt.get(0) & 0x7f;

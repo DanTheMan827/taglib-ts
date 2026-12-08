@@ -71,7 +71,8 @@ function renderHeaderPages(
     fullPage[0] = 0x4F; fullPage[1] = 0x67; fullPage[2] = 0x67; fullPage[3] = 0x53;
     fullPage[4] = 0;
     fullPage[5] = headerType;
-    // Granule position = 0 for all header pages
+    // A page on which no packet ends has an unknown granule position (-1).
+    if (lacingValues.length > 0 && lacingValues.every(value => value === 255)) fullPage.fill(255, 6, 14);
     fullPage[14] = serialNumber & 0xFF;
     fullPage[15] = (serialNumber >> 8) & 0xFF;
     fullPage[16] = (serialNumber >> 16) & 0xFF;
@@ -231,7 +232,7 @@ function renderNonBosPages(
     fullPage[0] = 0x4F; fullPage[1] = 0x67; fullPage[2] = 0x67; fullPage[3] = 0x53;
     fullPage[4] = 0;
     fullPage[5] = headerType;
-    // granule = 0
+    if (lacingValues.length > 0 && lacingValues.every(value => value === 255)) fullPage.fill(255, 6, 14);
     fullPage[14] = serialNumber & 0xFF;
     fullPage[15] = (serialNumber >> 8) & 0xFF;
     fullPage[16] = (serialNumber >> 16) & 0xFF;
@@ -385,6 +386,11 @@ export abstract class OggFile extends File {
   // ---------------------------------------------------------------------------
   // Packet access
   // ---------------------------------------------------------------------------
+
+  /** Maximum bytes to assemble for a logical packet, based on its codec. */
+  protected maxPacketAssemblySize(_index: number, _identification?: ByteVector): number {
+    return Number.POSITIVE_INFINITY;
+  }
 
   /**
    * Retrieve a logical packet by its zero-based index.
@@ -630,10 +636,16 @@ export abstract class OggFile extends File {
 
       for (let i = 0; i < sizes.length; i++) {
         const size = sizes[i];
+        const extendsPrevious = i === 0 && page.isContinuation && continued;
+        const assembledLength = extendsPrevious ? currentPacket.length : 0;
+        if (size > this.maxPacketAssemblySize(packetIndex, this._packets.get(0)) - assembledLength) {
+          this._valid = false;
+          return;
+        }
         const chunk = payload.mid(payloadOffset, size);
         payloadOffset += size;
 
-        if (i === 0 && page.isContinuation && continued) {
+        if (extendsPrevious) {
           currentPacket.append(chunk);
         } else {
           currentPacket = ByteVector.fromByteVector(chunk);
