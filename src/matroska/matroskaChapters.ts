@@ -114,15 +114,16 @@ export class MatroskaChapters {
    * Parse a Chapters EBML element from the stream.
    * @param stream - The I/O stream to read from.
    * @param chaptersEl - The Chapters EBML element descriptor.
+   * @param budget - Shared segment element budget, if available.
    * @returns A new {@link MatroskaChapters} instance.
    */
   static async parseFromStream(
     stream: IOStream,
     chaptersEl: EbmlElement,
+    budget: EbmlReadBudget = { count: 0 },
   ): Promise<MatroskaChapters> {
     const chapters = new MatroskaChapters();
     const dataOffset = chaptersEl.offset + chaptersEl.headSize;
-    const budget = { count: 0 };
     const editionEls = await readChildElements(stream, dataOffset, chaptersEl.dataSize, budget);
 
     // Collect any orphan ChapterAtom elements not wrapped in an EditionEntry.

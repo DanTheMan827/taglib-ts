@@ -624,10 +624,11 @@ export class MatroskaTag extends Tag {
   /**
    * Parse Tags element (0x1254C367) from the stream.
    */
-  static async parseFromStream(stream: IOStream, tagsElement: EbmlElement): Promise<MatroskaTag> {
+  static async parseFromStream(
+    stream: IOStream, tagsElement: EbmlElement, budget: EbmlReadBudget = { count: 0 },
+  ): Promise<MatroskaTag> {
     const tag = new MatroskaTag();
     const dataOffset = tagsElement.offset + tagsElement.headSize;
-    const budget = { count: 0 };
     const tagElements = await readChildElements(stream, dataOffset, tagsElement.dataSize, budget);
 
     for (const tagEl of tagElements ?? []) {
@@ -643,9 +644,9 @@ export class MatroskaTag extends Tag {
    */
   async parseAttachments(
     stream: IOStream, attachmentsElement: EbmlElement, defer = stream.readBlockAtSync !== undefined,
+    budget: EbmlReadBudget = { count: 0 },
   ): Promise<void> {
     const dataOffset = attachmentsElement.offset + attachmentsElement.headSize;
-    const budget = { count: 0 };
     const children = await readChildElements(stream, dataOffset, attachmentsElement.dataSize, budget);
 
     for (const child of children ?? []) {

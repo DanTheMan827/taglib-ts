@@ -210,17 +210,21 @@ export async function findElement(
   return null;
 }
 
-/** Maximum element count per master and across each parsed master tree. */
+/** Maximum element count per master and across each parsed segment. */
 const MAX_EBML_ELEMENTS_PER_LEVEL = 50_000;
 const MAX_EBML_ELEMENT_COUNT = 1_000_000;
 
 /**
- * Shared descendant count for parsing one EBML master tree.
+ * Shared descendant count for parsing EBML master trees in one segment.
  * @internal
  */
 export interface EbmlReadBudget {
   /** Number of child headers traversed, including descendants. */
   count: number;
+  /** File-length-scaled upper bound, calculated on first use. */
+  limit?: number;
+  /** Whether a declaration exceeded the shared budget. */
+  exhausted?: boolean;
 }
 
 /**
@@ -236,12 +240,17 @@ export async function readChildElements(
   budget: EbmlReadBudget = { count: 0 },
 ): Promise<EbmlElement[] | null> {
   const endOffset = parentDataOffset + parentDataSize;
+  if (budget.limit === undefined) {
+    const length = await stream.length();
+    if (length < 0) return null;
+    budget.limit = Math.min(MAX_EBML_ELEMENT_COUNT, Math.max(1024, Math.floor(length / 32)));
+  }
   const children: EbmlElement[] = [];
   await stream.seek(parentDataOffset, Position.Beginning);
   while ((await stream.tell()) < endOffset) {
     const element = await readElement(stream, endOffset);
-    if (!element || budget.count >= MAX_EBML_ELEMENT_COUNT ||
-        children.length >= MAX_EBML_ELEMENTS_PER_LEVEL) {
+    if (element && budget.count >= budget.limit) budget.exhausted = true;
+    if (!element || budget.exhausted || children.length >= MAX_EBML_ELEMENTS_PER_LEVEL) {
       await stream.seek(endOffset, Position.Beginning);
       return null;
     }

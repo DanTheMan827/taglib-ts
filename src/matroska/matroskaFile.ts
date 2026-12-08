@@ -919,6 +919,7 @@ export class MatroskaFile extends File {
     const segmentDataOffset = segment.offset + segment.headSize;
     this._segmentDataOffset = segmentDataOffset;
     const segmentEnd = segmentDataOffset + segment.dataSize;
+    const budget: EbmlReadBudget = { count: 0 };
 
     // Parse segment children, using SeekHead to find major elements
     await this._stream.seek(segmentDataOffset, Position.Beginning);
@@ -936,7 +937,7 @@ export class MatroskaFile extends File {
       if (!el) break;
 
       if (el.id === EbmlId.SeekHead) {
-        if (!await this.parseSeekHead(segmentDataOffset, el, elementPositions)) continue;
+        if (!await this.parseSeekHead(segmentDataOffset, el, elementPositions, budget)) continue;
         this._seekHeadEl = el;
         // Check if the element immediately after SeekHead is a Void (SeekHead padding)
         const afterSeekHead = el.offset + el.headSize + el.dataSize;
@@ -982,7 +983,7 @@ export class MatroskaFile extends File {
       await this._stream.seek(infoOffset, Position.Beginning);
       const infoEl = await readElement(this._stream, segmentEnd);
       if (infoEl && infoEl.id === EbmlId.Info) {
-        await this.parseInfo(infoEl, readProperties);
+        await this.parseInfo(infoEl, readProperties, budget);
       }
     }
 
@@ -992,7 +993,7 @@ export class MatroskaFile extends File {
       await this._stream.seek(tracksOffset, Position.Beginning);
       const tracksEl = await readElement(this._stream, segmentEnd);
       if (tracksEl && tracksEl.id === EbmlId.Tracks) {
-        await this.parseTracks(tracksEl);
+        await this.parseTracks(tracksEl, budget);
       }
     }
 
@@ -1005,7 +1006,7 @@ export class MatroskaFile extends File {
         this._tagsEl = tagsEl;
         this._tagsAllocatedSize = tagsEl.headSize + tagsEl.dataSize
           + await this.scanTrailingVoids(tagsEl.offset + tagsEl.headSize + tagsEl.dataSize, segmentEnd);
-        this._tag = await MatroskaTag.parseFromStream(this._stream, tagsEl);
+        this._tag = await MatroskaTag.parseFromStream(this._stream, tagsEl, budget);
       }
     }
 
@@ -1019,7 +1020,7 @@ export class MatroskaFile extends File {
         this._attachmentsAllocatedSize = attachmentsEl.headSize + attachmentsEl.dataSize
           + await this.scanTrailingVoids(attachmentsEl.offset + attachmentsEl.headSize + attachmentsEl.dataSize, segmentEnd);
         if (!this._tag) this._tag = new MatroskaTag();
-        await this._tag.parseAttachments(this._stream, attachmentsEl, this._deferAttachments);
+        await this._tag.parseAttachments(this._stream, attachmentsEl, this._deferAttachments, budget);
       }
     }
 
@@ -1032,11 +1033,16 @@ export class MatroskaFile extends File {
         this._chaptersEl = chaptersEl;
         this._chaptersAllocatedSize = chaptersEl.headSize + chaptersEl.dataSize
           + await this.scanTrailingVoids(chaptersEl.offset + chaptersEl.headSize + chaptersEl.dataSize, segmentEnd);
-        this._chapters = await MatroskaChapters.parseFromStream(this._stream, chaptersEl);
+        this._chapters = await MatroskaChapters.parseFromStream(this._stream, chaptersEl, budget);
         if (this._chapters.isEmpty()) {
           this._chapters = null;
         }
       }
+    }
+
+    if (budget.exhausted) {
+      this._valid = false;
+      return;
     }
 
     // Set properties
@@ -1160,14 +1166,15 @@ export class MatroskaFile extends File {
    * @param segmentDataOffset - Absolute byte offset of the segment data start.
    * @param seekHeadEl - The SeekHead EBML element to parse.
    * @param positions - Map to populate with element ID → file offset entries.
+   * @param budget - Shared segment element budget.
    */
   private async parseSeekHead(
     segmentDataOffset: number,
     seekHeadEl: EbmlElement,
     positions: Map<number, number>,
+    budget: EbmlReadBudget,
   ): Promise<boolean> {
     const dataOffset = seekHeadEl.offset + seekHeadEl.headSize;
-    const budget = { count: 0 };
     const children = await readChildElements(this._stream, dataOffset, seekHeadEl.dataSize, budget);
 
     if (!children) return false;
@@ -1220,10 +1227,11 @@ export class MatroskaFile extends File {
    * Parse the Segment Info element and update audio properties with duration and title.
    * @param infoEl - The Info EBML element to parse.
    * @param readProperties - Whether to populate audio properties.
+   * @param budget - Shared segment element budget.
    */
-  private async parseInfo(infoEl: EbmlElement, readProperties: boolean): Promise<void> {
+  private async parseInfo(infoEl: EbmlElement, readProperties: boolean, budget: EbmlReadBudget): Promise<void> {
     const dataOffset = infoEl.offset + infoEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, infoEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, infoEl.dataSize, budget);
     if (!children) return;
 
     const title = children.find(child => child.id === EbmlId.Title);
@@ -1251,14 +1259,14 @@ export class MatroskaFile extends File {
   /**
    * Parse the Tracks element to locate the first audio track.
    * @param tracksEl - The Tracks EBML element to parse.
+   * @param budget - Shared segment element budget.
    */
-  private async parseTracks(tracksEl: EbmlElement): Promise<void> {
+  private async parseTracks(tracksEl: EbmlElement, budget: EbmlReadBudget): Promise<void> {
     if (!this._properties) {
       this._properties = new MatroskaProperties(this._readStyle);
     }
 
     const dataOffset = tracksEl.offset + tracksEl.headSize;
-    const budget = { count: 0 };
     const children = await readChildElements(this._stream, dataOffset, tracksEl.dataSize, budget);
 
     for (const child of children ?? []) {
