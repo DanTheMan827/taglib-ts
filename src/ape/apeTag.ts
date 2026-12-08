@@ -7,6 +7,8 @@ import type { IOStream } from "../toolkit/ioStream.js";
 import type { offset_t } from "../toolkit/types.js";
 import { Position } from "../toolkit/types.js";
 
+const MAX_APE_ITEM_COUNT = 50_000;
+
 // =============================================================================
 // ApeItemType
 // =============================================================================
@@ -399,7 +401,7 @@ export class ApeTag extends Tag {
     const itemData = await stream.readBlock(dataSize);
 
     let pos = 0;
-    for (let i = 0; i < footer.itemCount && pos < itemData.length; i++) {
+    for (let i = 0; i < Math.min(footer.itemCount, MAX_APE_ITEM_COUNT) && pos < itemData.length; i++) {
       const result = ApeItem.parse(itemData, pos);
       if (!result) break;
       tag._items.push(result.item);
