@@ -180,7 +180,11 @@ export class XiphComment extends Tag {
       if (eq < 0) continue;
 
       const key = entry.substring(0, eq).toUpperCase();
-      const value = entry.substring(eq + 1);
+      let value = entry.substring(eq + 1);
+      if (key === "METADATA_BLOCK_PICTURE" && /[\t\n\v\f\r ]/.test(value)) {
+        const pictureBytes = ByteVector.fromBase64(ByteVector.fromString(value, StringType.Latin1));
+        if (!pictureBytes.isEmpty) value = pictureBytes.toBase64().toString(StringType.Latin1);
+      }
 
       const existing = tag._fields.get(key);
       if (existing) {

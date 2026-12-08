@@ -1,7 +1,36 @@
+import { createHash } from "node:crypto";
+import { ByteVector } from "../byteVector.js";
+import { FlacPicture, FlacPictureType } from "../flac/flacPicture.js";
+import { OggVorbisFile } from "../ogg/vorbis/vorbisFile.js";
+import { openTestStream } from "./testHelper.js";
 import { describe, expect, it } from "vitest";
 import { XiphComment } from "../ogg/xiphComment.js";
 
 describe("XiphComment", () => {
+  it("reads a wrapped Base64 picture and rewrites the native unwrapped form", async () => {
+    // C++: test_xiphcomment.cpp – TestXiphComment::testWrappedPicture
+    const stream = openTestStream("empty.ogg");
+    const picture = new FlacPicture();
+    picture.pictureType = FlacPictureType.frontCover;
+    picture.mimeType = "image/jpeg";
+    picture.data = ByteVector.fromSize(200, 0x78);
+    const wrapped = picture.render().toBase64().toString().match(/.{1,76}/g)!.join("\n") + "\n";
+    let file = await OggVorbisFile.open(stream);
+    file.tag()!.addField("METADATA_BLOCK_PICTURE", wrapped);
+    expect(await file.save()).toBe(true);
+
+    file = await OggVorbisFile.open(stream);
+    expect(file.tag()!.pictureList()[0]?.data.equals(picture.data)).toBe(true);
+    file.tag()!.title = "Title";
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("a858dc75aafcb8ef6f55c5b371c4f3f08e7d6983aedc933dbeb6e2642fc4fae9");
+    const final = (await OggVorbisFile.open(stream)).tag()!;
+    expect(final.title).toBe("Title");
+    expect(final.pictureList()).toHaveLength(1);
+    expect(final.pictureList()[0].data.equals(picture.data)).toBe(true);
+  });
+
   it("should return 0 for year with no fields", () => {
     // TypeScript-only test
     const cmt = new XiphComment();
