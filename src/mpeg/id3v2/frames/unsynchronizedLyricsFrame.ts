@@ -1,9 +1,11 @@
 /** @packageDocumentation ID3v2 unsynchronized lyrics frame (USLT). Stores free-form lyrics or text transcription. */
 import { ByteVector, StringType } from "../../../byteVector.js";
+import { textEncodingFromByte } from "../../../toolkit/fileEnums.js";
 import {
   Id3v2Frame,
   Id3v2FrameHeader,
   findNullTerminator,
+  needsNonLatin1Encoding,
   nullTerminatorSize,
 } from "../id3v2Frame.js";
 
@@ -136,7 +138,7 @@ export class UnsynchronizedLyricsFrame extends Id3v2Frame {
   protected parseFields(data: ByteVector, _version: number): void {
     if (data.length < 4) return;
 
-    this._encoding = data.get(0) as StringType;
+    this._encoding = textEncodingFromByte(data.get(0));
     this._language = data.mid(1, 3);
 
     const ntSize = nullTerminatorSize(this._encoding);
@@ -158,24 +160,29 @@ export class UnsynchronizedLyricsFrame extends Id3v2Frame {
 
   /**
    * Serialises this frame's fields to binary.
-   * @param _version - The ID3v2 version (unused).
+   * @param version - Target ID3v2 version.
    * @returns A {@link ByteVector} containing the encoded frame fields.
    */
-  protected renderFields(_version: number): ByteVector {
+  protected renderFields(version: number): ByteVector {
+    const preferred = this._encoding === StringType.Latin1 &&
+      (needsNonLatin1Encoding(this._description) || needsNonLatin1Encoding(this._text))
+      ? StringType.UTF8
+      : this._encoding;
+    const encoding = version < 4 && preferred !== StringType.Latin1 ? StringType.UTF16 : preferred;
     const v = new ByteVector();
-    v.append(this._encoding);
+    v.append(encoding);
     v.append(this._language.mid(0, 3));
-    v.append(ByteVector.fromString(this._description, this._encoding));
+    v.append(ByteVector.fromString(this._description, encoding));
     if (
-      this._encoding === StringType.UTF16 ||
-      this._encoding === StringType.UTF16BE ||
-      this._encoding === StringType.UTF16LE
+      encoding === StringType.UTF16 ||
+      encoding === StringType.UTF16BE ||
+      encoding === StringType.UTF16LE
     ) {
       v.append(ByteVector.fromSize(2, 0));
     } else {
       v.append(0);
     }
-    v.append(ByteVector.fromString(this._text, this._encoding));
+    v.append(ByteVector.fromString(this._text, encoding));
     return v;
   }
 }

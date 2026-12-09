@@ -3,10 +3,14 @@
 import { ByteVector, StringType } from "../byteVector.js";
 import { Tag } from "../tag.js";
 import { PropertyMap } from "../toolkit/propertyMap.js";
+import { CodePage, decode, encode, type MetadataStringHandler, typeForCodePage } from "../toolkit/charset.js";
 
 // =============================================================================
 // Chunk ID ↔ property name mapping
 // =============================================================================
+
+/** Validate UTF-8 before applying the caller's advisory code page. */
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
 /** Maps RIFF INFO chunk IDs to canonical property names used by {@link PropertyMap}. */
 const INFO_TO_PROPERTY: ReadonlyMap<string, string> = new Map([
@@ -17,7 +21,6 @@ const INFO_TO_PROPERTY: ReadonlyMap<string, string> = new Map([
   ["IGNR", "GENRE"],
   ["ICRD", "DATE"],
   ["IPRT", "TRACKNUMBER"],
-  ["ITRK", "TRACKNUMBER"],
   ["ISFT", "ENCODER"],
   ["ISBJ", "SUBTITLE"],
   ["ICOP", "COPYRIGHT"],
@@ -50,6 +53,22 @@ const PROPERTY_TO_INFO: ReadonlyMap<string, string> = new Map([
  * size, and a null-terminated UTF-8 string padded to an even byte boundary.
  */
 export class RiffInfoTag extends Tag {
+  /** Fallback code page for files that make no declaration. */
+  private static codePageAssumed = 0;
+  /** Explicit custom handler has priority over declared and assumed encodings. */
+  private static stringHandler: MetadataStringHandler | null = null;
+
+  /** Returns the assumed code page, or zero for the RIFF default Latin1. */
+  static assumedCodePage(): number { return this.codePageAssumed; }
+
+  /** Set the assumed code page; unsupported values leave it unchanged. */
+  static setAssumedCodePage(codePage: number): void {
+    if (codePage === 0 || typeForCodePage(codePage) !== undefined) this.codePageAssumed = codePage;
+  }
+
+  /** Install an explicit parse/render override, or reset it with null. */
+  static setStringHandler(handler: MetadataStringHandler | null): void { this.stringHandler = handler; }
+
   /** Internal map from uppercase INFO chunk IDs to their string values. */
   private _fields: Map<string, string> = new Map();
 
@@ -173,10 +192,13 @@ export class RiffInfoTag extends Tag {
    * Parse INFO sub-chunks from raw data (the contents inside a LIST/INFO chunk,
    * after the `"INFO"` fourCC).
    * @param data - Raw bytes of the INFO chunk body.
+   * @param codePage - Optional code page from CSET; zero means it was unspecified.
    * @returns A new {@link RiffInfoTag} populated with the parsed fields.
    */
-  static readFrom(data: ByteVector): RiffInfoTag {
+  static readFrom(data: ByteVector, codePage = 0): RiffInfoTag {
     const tag = new RiffInfoTag();
+    const charset = typeForCodePage(codePage || this.codePageAssumed) ?? CodePage.Latin1;
+    const assumedUtf8 = codePage === 0 && this.codePageAssumed === CodePage.UTF8;
     let pos = 0;
 
     while (pos + 8 <= data.length) {
@@ -188,15 +210,20 @@ export class RiffInfoTag extends Tag {
 
       if (pos + size > data.length) break;
 
-      // Read null-terminated string
-      let strLen = size;
-      for (let i = 0; i < size; i++) {
-        if (data.get(pos + i) === 0) {
-          strLen = i;
-          break;
+      const raw = data.mid(pos, size);
+      let value: string;
+      if (this.stringHandler) {
+        value = this.stringHandler.parse(raw);
+      } else if (charset === CodePage.UTF8) {
+        try {
+          strictUtf8.decode(raw.data);
+          value = decode(raw, charset);
+        } catch {
+          value = assumedUtf8 ? decode(raw, CodePage.Latin1) : "";
         }
+      } else {
+        value = decode(raw, charset);
       }
-      const value = data.mid(pos, strLen).toString(StringType.UTF8);
       if (value !== "") {
         tag._fields.set(id.toUpperCase(), value);
       }
@@ -257,16 +284,17 @@ export class RiffInfoTag extends Tag {
     for (const [id, value] of this._fields) {
       const propName = INFO_TO_PROPERTY.get(id);
       if (propName) {
-        // ITRK and IPRT both map to TRACKNUMBER; merge if both present
-        if (map.contains(propName)) {
-          continue;
-        }
-        map.replace(propName, [value]);
+        map.insert(propName, [value]);
       } else {
         map.addUnsupportedData(id);
       }
     }
     return map;
+  }
+
+  /** Remove unsupported INFO fields using their original four-character IDs. */
+  override removeUnsupportedProperties(properties: string[]): void {
+    for (const id of properties) this.removeField(id);
   }
 
   /**
@@ -282,10 +310,6 @@ export class RiffInfoTag extends Tag {
       const infoId = PROPERTY_TO_INFO.get(key);
       if (infoId) {
         this._fields.delete(infoId);
-        // Also clear ITRK when writing TRACKNUMBER
-        if (key === "TRACKNUMBER") {
-          this._fields.delete("ITRK");
-        }
       }
     }
 
@@ -324,7 +348,9 @@ export class RiffInfoTag extends Tag {
       const idBytes = ByteVector.fromString(idStr, StringType.Latin1);
 
       // Value as null-terminated UTF-8
-      const valueBytes = ByteVector.fromString(value, StringType.UTF8);
+      const valueBytes = RiffInfoTag.stringHandler
+        ? RiffInfoTag.stringHandler.render(value)
+        : encode(value, CodePage.UTF8);
       const dataSize = valueBytes.length + 1; // +1 for null terminator
 
       result.append(idBytes);

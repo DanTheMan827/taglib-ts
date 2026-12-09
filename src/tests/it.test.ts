@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ItFile } from "../it/itFile.js";
 import { ModTag } from "../mod/modTag.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
@@ -79,6 +79,23 @@ async function testRead(stream: ByteVectorStream, title: string, comment: string
 }
 
 describe("IT", () => {
+  it("does not alter the stream when the parsed file is invalid", async () => {
+    // C++: IT::File::save() in itfile.cpp (upstream 5fa6fa6c).
+    const bytes = readTestDataBV("test.it");
+    const stream = new ByteVectorStream(bytes);
+    const file = await ItFile.open(stream, true, ReadStyle.Average);
+    expect(file.isValid).toBe(true);
+    const original = stream.data().data.slice();
+    const validity = vi.spyOn(file, "isValid", "get").mockReturnValue(false);
+    try {
+      file.tag()!.title = "Not saved";
+      expect(await file.save()).toBe(false);
+      expect(stream.data().data).toEqual(original);
+    } finally {
+      validity.mockRestore();
+    }
+  });
+
   it("should read tags", async () => {
     // C++: test_it.cpp – TestIT::testReadTags
     const stream = openTestStream("test.it");

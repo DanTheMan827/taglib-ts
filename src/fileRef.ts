@@ -5,7 +5,8 @@ import { Tag } from "./tag.js";
 import { AudioProperties } from "./audioProperties.js";
 import { IOStream } from "./toolkit/ioStream.js";
 import { ByteVectorStream } from "./toolkit/byteVectorStream.js";
-import { ByteVector } from "./byteVector.js";
+import { ByteVector, StringType } from "./byteVector.js";
+import { Id3v2Header } from "./mpeg/id3v2/id3v2Header.js";
 import { PropertyMap } from "./toolkit/propertyMap.js";
 import { ReadStyle } from "./toolkit/types.js";
 import type { VariantMap } from "./toolkit/variant.js";
@@ -175,13 +176,63 @@ export class FileRef {
       format = await detectOggSubFormat(stream);
     }
 
-    if (!format) {
-      format = await detectByContent(stream);
+    if (format) {
+      if (!await FileRef.extensionHeaderMatches(format, stream)) {
+        await stream.seek(0);
+        const detected = await detectByContent(stream);
+        if (detected && detected !== format) {
+          await stream.seek(0);
+          const file = await FileRef.instantiateFormat(detected, stream, readProperties, readStyle);
+          if (file?.isValid) return file;
+        }
+      }
+      await stream.seek(0);
+      const file = await FileRef.instantiateFormat(format, stream, readProperties, readStyle);
+      if (file?.isValid) return file;
     }
 
-    if (!format) return null;
+    await stream.seek(0);
+    const detected = await detectByContent(stream);
+    if (!detected || detected === format) return null;
+    await stream.seek(0);
+    const byContent = await FileRef.instantiateFormat(detected, stream, readProperties, readStyle);
+    return byContent?.isValid ? byContent : null;
+  }
 
-    return await FileRef.instantiateFormat(format, stream, readProperties, readStyle);
+  /**
+   * Check extensions for parsers that may otherwise accept a foreign container.
+   * @param format - The extension-selected format.
+   * @param stream - Audio source, rewound by the caller before opening.
+   * @returns Whether to favor the extension over inspecting the content.
+   */
+  private static async extensionHeaderMatches(format: string, stream: IOStream): Promise<boolean> {
+    await stream.seek(0);
+    if (format === "ape-file") return await (await import("./ape/apeFile.js")).ApeFile.isSupported(stream);
+    if (format === "mpc") return await (await import("./mpc/mpcFile.js")).MpcFile.isSupported(stream);
+    if (format === "wavpack") return await (await import("./wavpack/wavpackFile.js")).WavPackFile.isSupported(stream);
+    if (format === "trueaudio") return await (await import("./trueaudio/trueAudioFile.js")).TrueAudioFile.isSupported(stream);
+    if (!["mpeg", "wav", "aiff"].includes(format)) return true;
+    let header = await stream.readBlock(24);
+    if (format === "mpeg" && header.startsWith(Id3v2Header.fileIdentifier)) {
+      const id3 = Id3v2Header.parse(header);
+      if (id3 && id3.completeTagSize <= await stream.length()) {
+        await stream.seek(id3.completeTagSize);
+        header = await stream.readBlock(24);
+      }
+    }
+    const signature = header.mid(0,4).toString(StringType.Latin1);
+    const form = header.mid(8,4).toString(StringType.Latin1);
+    if (format === "wav") return ["RIFF", "RF64", "BW64"].includes(signature) && form === "WAVE";
+    if (format === "aiff") return signature === "FORM" && (form === "AIFF" || form === "AIFC");
+    if (signature === "RIFF" && form === "WAVE" && header.mid(12,4).toString() === "fmt " &&
+      [0x50,0x55].includes(header.toUShort(20,false))) return true;
+    if (header.mid(4,4).toString() === "ftyp" || header.toUInt() === 0x1a45dfa3) return false;
+    const asfGuid = new ByteVector(Uint8Array.of(
+      0x30,0x26,0xb2,0x75,0x8e,0x66,0xcf,0x11,0xa6,0xd9,0,0xaa,0,0x62,0xce,0x6c,
+    ));
+    if (header.startsWith(asfGuid)) return false;
+    return !["RIFF","RF64","BW64","FORM","fLaC","OggS","MAC ","wvpk","MPCK","DSD ","FRM8","ajkg"]
+      .includes(signature) && !["TTA","MP+"].includes(signature.slice(0,3));
   }
 
   /**

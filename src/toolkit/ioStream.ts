@@ -13,8 +13,8 @@ import { type offset_t, Position } from "./types.js";
  * `Blob`/`File`, `FileSystemFileHandle`, and the Deno native FS API where
  * operations like seeking and querying length are genuinely asynchronous.
  *
- * Only identity/flag queries ({@link name}, {@link readOnly}, {@link isOpen})
- * remain synchronous.
+ * Identity and flag queries remain synchronous. In-memory backends can also
+ * support synchronous positioned reads without changing the stream cursor.
  */
 export abstract class IOStream {
   /** Returns the name or identifier of the stream (e.g., a file path). */
@@ -29,6 +29,12 @@ export abstract class IOStream {
    *   `length` if the end of the stream is reached.
    */
   abstract readBlock(length: number): Promise<ByteVector>;
+
+  /**
+   * Optional positioned read for backends with synchronous byte access.
+   * Does not change the shared cursor. Returns an independent copy of the bytes.
+   */
+  readBlockAtSync?(offset: offset_t, length: number): ByteVector;
 
   /**
    * Writes `data` at the current stream position, overwriting existing content

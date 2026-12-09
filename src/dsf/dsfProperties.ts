@@ -130,10 +130,9 @@ export class DsfProperties extends AudioProperties {
       (this._sampleRate * this._bitsPerSample * this._channels) / 1000.0,
     );
 
-    if (this._sampleRate > 0) {
-      this._lengthInMs = Math.round(
-        (Number(this._sampleCount) * 1000.0) / this._sampleRate,
-      );
+    if (this._sampleRate > 0 && this._sampleCount > 0n) {
+      const milliseconds = Number(this._sampleCount) * 1000 / this._sampleRate + 0.5;
+      if (milliseconds < 0xffffffff) this._lengthInMs = Math.trunc(milliseconds);
     }
   }
 }

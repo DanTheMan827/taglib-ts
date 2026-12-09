@@ -383,3 +383,33 @@ describe("ByteVector", () => {
     });
   });
 });
+
+it("indexes and mutates slices independently of their original ByteVector", () => {
+  // C++: TestByteVector::testIndex in test_bytevector.cpp (upstream 50ca520b).
+  const original = ByteVector.fromString("0123456789");
+  const first = original.mid(3, 4);
+  expect(first.get(0)).toBe(0x33);
+  expect(first.get(3)).toBe(0x36);
+  const last = original.mid(7);
+  expect(last.get(0)).toBe(0x37);
+  expect(last.get(2)).toBe(0x39);
+  last.set(2, 0x58);
+  expect(last.toString()).toBe("78X");
+  expect(original.get(9)).toBe(0x39);
+});
+
+it("decodes Base64 wrapped with ASCII space, tab, CR and LF", () => {
+  // C++: test_bytevector.cpp, Base64 whitespace case (upstream 629b707f).
+  expect(ByteVector.fromBase64(ByteVector.fromString(" S G\tV s\r\nb G 8 = \n")).toString()).toBe("Hello");
+  expect(ByteVector.fromBase64(ByteVector.fromString("SGVs\u00a0bG8=")).isEmpty).toBe(true);
+});
+
+it("matches the requested span of an ordinary ByteVector pattern", () => {
+  // C++: ByteVector::containsAt and endsWith in tbytevector.cpp (upstream 58499cb1).
+  const bytes = ByteVector.fromString("abcdef");
+  const pattern = ByteVector.fromString("xxbcdyy");
+  expect(bytes.containsAt(pattern,1,2,5)).toBe(true);
+  expect(bytes.containsAt(pattern,2,2,5)).toBe(false);
+  expect(bytes.endsWith(ByteVector.fromString("def"))).toBe(true);
+  expect(bytes.endsWith(ByteVector.fromString("abcdefg"))).toBe(false);
+});

@@ -80,10 +80,16 @@ export class ChunkedByteVectorStream extends IOStream {
    * @returns Resolves with a {@link ByteVector} containing the bytes read.
    */
   async readBlock(length: number): Promise<ByteVector> {
-    if (length <= 0 || this._position >= this._length) return new ByteVector();
+    const data = this.readBlockAtSync(this._position, length);
+    this._position += data.length;
+    return data;
+  }
+
+  override readBlockAtSync(offset: offset_t, length: number): ByteVector {
+    if (offset < 0 || offset >= this._length || length <= 0) return new ByteVector();
     const result: Uint8Array[] = [];
     let remaining = length;
-    let pos = this._position;
+    let pos = offset;
     for (const chunk of this._chunks) {
       if (pos >= chunk.length) {
         pos -= chunk.length;
@@ -95,7 +101,6 @@ export class ChunkedByteVectorStream extends IOStream {
       pos = 0;
       if (remaining <= 0) break;
     }
-    this._position += length - remaining;
     return new ByteVector(this._concat(result));
   }
 

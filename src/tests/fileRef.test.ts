@@ -1,9 +1,11 @@
+import { MatroskaFile } from "../matroska/matroskaFile.js";
 /**
  * FileRef test — ported from test_fileref.cpp
  * Tests save/re-read cycle via FileRef for all supported formats.
  */
 import { describe, expect, it } from "vitest";
 import { FileRef } from "../fileRef.js";
+import { AsfFile } from "../asf/asfFile.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { readTestData } from "./testHelper.js";
 
@@ -269,4 +271,48 @@ describe("FileRef", () => {
     expect(exts).toContain("xm");
     expect(exts).toContain("shn");
   });
+});
+
+it("detects real WMA as ASF without a known file extension", async () => {
+  // C++: test_fileref_detect.cpp – TestFileRefDetectByContent::testRealExampleWma
+  const ref = await FileRef.fromByteArray(readTestData("real_example.wma"), "sample.unknown");
+  expect(ref.file()).toBeInstanceOf(AsfFile);
+  expect(ref.tag()?.title).toBe("Wake Up, Get Up, Get Out There");
+});
+
+it.each([".flac", ".m4a"])("rewinds before identifying Matroska under %s", async ext => {
+  // C++: TestFileRef::testMatroskaWithOtherExtension (upstream 52d0f7cc).
+  const bytes = readTestData("no-tags.mka");
+  const direct = await FileRef.fromByteArray(bytes,"audio"+ext);
+  expect(direct.file()).toBeInstanceOf(MatroskaFile);
+  expect(direct.isValid).toBe(true);
+  class Named extends ByteVectorStream { override name(): string { return "audio"+ext; } }
+  const stream = new Named(bytes);
+  const ref = await FileRef.open(stream);
+  expect(ref.file()).toBeInstanceOf(MatroskaFile);
+  expect(ref.isValid).toBe(true);
+});
+
+it.each([
+  ["has-tags.m4a", ".mp3"], ["no-tags.flac", ".mp3"], ["tagged.tta", ".aac"],
+  ["click.wv", ".mpc"], ["click.mpc", ".ape"], ["mac-399.ape", ".wv"], ["click.wv", ".tta"],
+  ["empty.aiff", ".wav"], ["empty.wav", ".aif"],
+])("recognizes %s with misleading extension %s", async (input, ext) => {
+  // C++: extension/header mismatch cases in test_fileref.cpp (upstream 27502940).
+  const bytes = readTestData(input);
+  const original = await FileRef.fromByteArray(bytes,input);
+  expect(original.isValid).toBe(true);
+  const mislabeled = await FileRef.fromByteArray(bytes,"audio"+ext);
+  expect(mislabeled.isValid).toBe(true);
+  expect(mislabeled.file()?.constructor).toBe(original.file()?.constructor);
+});
+
+it("keeps MPEG-in-WAVE on the MPEG path for .mp3 and permits writing an empty MP3", async () => {
+  // C++: TestFileRef::testMPEGInWaveWithMPEGExtension and testEmptyFileWithMPEGExtension.
+  const ref = await FileRef.fromByteArray(readTestData("mpeg-in-wave.wav"),"audio.mp3");
+  expect(ref.tag()?.title).toBe("RIFF MP3 Title");
+  const empty = await FileRef.fromByteArray(new Uint8Array(),"empty.mp3");
+  expect(empty.isNull).toBe(false);
+  empty.tag()!.title = "test title";
+  expect(await empty.save()).toBe(true);
 });

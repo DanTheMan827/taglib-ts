@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { UnsynchronizedLyricsFrame } from "../mpeg/id3v2/frames/unsynchronizedLyricsFrame.js";
+import { PropertyMap } from "../toolkit/propertyMap.js";
+import { createHash } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
 import { ByteVector, StringType } from "../byteVector.js";
 import {
   AttachedPictureFrame,
@@ -36,9 +39,9 @@ import { Id3v2FrameFactory } from "../mpeg/id3v2/id3v2FrameFactory.js";
 import { Id3v2Header } from "../mpeg/id3v2/id3v2Header.js";
 import { SynchData } from "../mpeg/id3v2/id3v2SynchData.js";
 import { Id3v2Tag } from "../mpeg/id3v2/id3v2Tag.js";
-import { MpegFile } from "../mpeg/mpegFile.js";
+import { MpegFile, MpegTagTypes } from "../mpeg/mpegFile.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
-import { ReadStyle } from "../toolkit/types.js";
+import { ReadStyle, StripTags } from "../toolkit/types.js";
 import { byteVectorFromArray, openTestStream, readTestData } from "./testHelper.js";
 
 /**
@@ -75,10 +78,60 @@ function parseHeader(rawFrame: ByteVector, version = 4): Id3v2FrameHeader {
 }
 
 describe("ID3v2", () => {
+  it.each([0x20, 0])("reads iTunes v2.3 sort ID aliases padded with byte %s", async pad => {
+    // TypeScript-only test. Native d6b32d8a read the same five compatibility values.
+    const entries = [
+      ["TSA", "TSOA", "Album"], ["TSP", "TSOP", "Artist"], ["TST", "TSOT", "Title"],
+      ["TS2", "TSO2", "Album Artist"], ["TSC", "TSOC", "Composer"],
+    ] as const;
+    const body = new ByteVector();
+    for (const [id, , value] of entries) {
+      const text = ByteVector.fromString(value, StringType.Latin1);
+      body.append(ByteVector.fromString(id, StringType.Latin1));
+      body.append(pad);
+      body.append(ByteVector.fromUInt(text.length + 1));
+      body.append(ByteVector.fromUShort(0)); // Unmodified frame flags.
+      body.append(0); // Latin-1.
+      body.append(text);
+    }
+    const bytes = ByteVector.fromString("ID3", StringType.Latin1);
+    bytes.append(new ByteVector(Uint8Array.of(3, 0, 0)));
+    bytes.append(SynchData.fromUInt(body.length));
+    bytes.append(body);
+    const file = await MpegFile.open(new ByteVectorStream(bytes), false);
+    for (const [, canonicalId, value] of entries) {
+      const frames = file.id3v2Tag()?.frameListByFrameId(canonicalId);
+      expect(frames?.map(f => f.toString())).toEqual([value]);
+    }
+  });
+
+  it("keeps text from frames with the ID3v2.4 per-frame unsynchronisation flag", async () => {
+    // C++: test_id3v2.cpp – TestID3v2::testUnsynchDecodeID3v24Frame
+    const file = await MpegFile.open(openTestStream("unsynch24.id3"), false);
+    expect(file.isValid).toBe(true);
+    expect(file.id3v2Tag()?.title).toBe("Hi");
+  });
+
   // =========================================================================
   // APIC (Attached Picture)
   // =========================================================================
   describe("AttachedPictureFrame", () => {
+    it.each([
+      ["compressed_id3_frame_invalid.mp3", 142, "7952067c2f9c7cc5239c4a9ad7e0deb5488c469b7d30575c88d30d499bf8c955"],
+      ["compressed_id3_frame.mp3", 86414, "bbeea61f93147cd8c0a8ba74b821fc54a868b9f4bd1c0775e27aba1e110a8a3f"],
+    ] as const)("decodes compressed APIC bytes in %s", async (fixture, expectedSize, digest) => {
+    // C++: test_id3v2.cpp – TestID3v2::testCompressedFrameWithBrokenLength
+      const file = await MpegFile.open(openTestStream(fixture), false);
+      const frame = file.id3v2Tag()?.frameListByFrameId("APIC")[0];
+      expect(frame).toBeInstanceOf(AttachedPictureFrame);
+      const picture = frame as AttachedPictureFrame;
+      expect(picture.mimeType).toBe("image/bmp");
+      expect(picture.pictureType).toBe(PictureType.Other);
+      expect(picture.description).toBe("");
+      expect(picture.picture.length).toBe(expectedSize);
+      expect(createHash("sha256").update(picture.picture.data).digest("hex")).toBe(digest);
+    });
+
     it("should parse APIC frame", () => {
       // C++: test_id3v2.cpp – TestID3v2::testParseAPIC
       // From C++ testParseAPIC:
@@ -862,6 +915,31 @@ describe("ID3v2", () => {
   // =========================================================================
   // CHAP (Chapter)
   // =========================================================================
+  it("retains ordinary embedded title frames in chapters and the table of contents", async () => {
+    // TypeScript-only test; native 2cace8e7 read and wrote the same chapter metadata.
+    const latin1 = (s: string): ByteVector => ByteVector.fromString(s, StringType.Latin1);
+    const stream = new ByteVectorStream(readTestData("xing.mp3"));
+    const file = await MpegFile.open(stream);
+    const tag = file.id3v2Tag(true)!;
+    const toc = new TableOfContentsFrame(latin1("toc"));
+    toc.isTopLevel = true;
+    toc.childElements = [latin1("ch1")];
+    toc.addEmbeddedFrame(TextIdentificationFrame.createTextFrame(latin1("TIT2"), ["Contents"]));
+    tag.addFrame(toc);
+    const chapter = new ChapterFrame(latin1("ch1"), 0, 1000);
+    chapter.addEmbeddedFrame(TextIdentificationFrame.createTextFrame(latin1("TIT2"), ["Intro"]));
+    tag.addFrame(chapter);
+    expect(await file.save(MpegTagTypes.ID3v2, StripTags.StripOthers, 4)).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("c27a8d11176192c01ab974a6ff48151dc0e933e5238ba3f1d026a333db7f7adb");
+
+    const tagAfterSave = (await MpegFile.open(stream)).id3v2Tag()!;
+    const rereadToc = tagAfterSave.frameListByFrameId("CTOC")[0] as TableOfContentsFrame;
+    const rereadChapter = tagAfterSave.frameListByFrameId("CHAP")[0] as ChapterFrame;
+    expect(rereadToc.embeddedFrameList.map(f => f.toString())).toEqual(["Contents"]);
+    expect(rereadChapter.embeddedFrameList.map(f => f.toString())).toEqual(["Intro"]);
+  });
+
   describe("ChapterFrame", () => {
     it("should parse chapter frame without embedded frames", () => {
       // C++: test_id3v2.cpp – TestID3v2::testParseChapterFrame
@@ -1058,15 +1136,10 @@ describe("ID3v2", () => {
       expect(result.frame).not.toBeNull();
       const frame = result.frame as TextIdentificationFrame;
 
-      // The TS factory stores the raw text; genre parsing happens at the tag level
-      expect(frame.fieldList.length).toBeGreaterThanOrEqual(1);
-
+      expect(frame.fieldList).toEqual(["Death Metal"]);
       const tag = new Id3v2Tag();
       tag.addFrame(frame);
-      // The tag.genre getter parses "(22)" → "Death Metal", then the
-      // remaining text "Death Metal" is also included; the TS implementation
-      // resolves the parenthesized reference and retains the refinement.
-      expect(tag.genre).toContain("Death Metal");
+      expect(tag.genre).toBe("Death Metal");
     });
 
     it("should update genre 24 - numeric genres with null separator", () => {
@@ -1090,13 +1163,10 @@ describe("ID3v2", () => {
       expect(frame.fieldList[0]).toBe("14");
       expect(frame.fieldList[1]).toBe("Eurodisco");
 
-      // The tag.genre getter joins and parses the field values.
-      // In the TS implementation, the text getter joins with ", " so the genre
-      // string becomes "14, Eurodisco" which parseGenreString interprets as-is.
       const tag = new Id3v2Tag();
       tag.addFrame(frame);
-      const genre = tag.genre;
-      expect(genre).toContain("Eurodisco");
+      expect(tag.genre).toBe("R&B / Eurodisco");
+      expect(tag.properties().get("GENRE")).toEqual(["R&B", "Eurodisco"]);
     });
   });
 
@@ -1421,4 +1491,136 @@ describe("ID3v2", () => {
       expect(tag.artist).toBe("");
     });
   });
+});
+
+describe("ID3v2 properties spread over frames", () => {
+  function addComment(tag: Id3v2Tag, language: string, text: string): CommentsFrame {
+    const frame = new CommentsFrame(StringType.Latin1);
+    frame.language = ByteVector.fromString(language, StringType.Latin1);
+    frame.text = text;
+    tag.addFrame(frame);
+    return frame;
+  }
+
+  it("keeps unchanged comments, including language and frame identity", () => {
+    // C++: TestID3v2::testSetPropertiesKeepsSpreadFrames (upstream 53a80ba1).
+    const tag = new Id3v2Tag();
+    const eng = addComment(tag, "eng", "hello");
+    const deu = addComment(tag, "deu", "hallo");
+    expect(tag.properties().get("COMMENT")).toEqual(["hello", "hallo"]);
+    tag.setProperties(tag.properties());
+    expect(tag.frameListByFrameId("COMM")[0]).toBe(eng);
+    expect(tag.frameListByFrameId("COMM")[1]).toBe(deu);
+    expect(eng.language.toString(StringType.Latin1)).toBe("eng");
+    expect(deu.language.toString(StringType.Latin1)).toBe("deu");
+    expect(tag.frameListByFrameId("TXXX")).toEqual([]);
+  });
+
+  it("keeps a matching single frame or rewrites a changed multi-value list once", () => {
+    const tag = new Id3v2Tag();
+    const eng = addComment(tag, "eng", "hello");
+    addComment(tag, "deu", "hallo");
+    const properties = new PropertyMap();
+    properties.replace("COMMENT", ["hello"]);
+    tag.setProperties(properties);
+    expect(tag.frameListByFrameId("COMM")).toEqual([eng]);
+    expect(tag.frameListByFrameId("TXXX")).toEqual([]);
+    properties.replace("COMMENT", ["a", "b"]);
+    tag.setProperties(properties);
+    expect(tag.frameListByFrameId("COMM")).toEqual([]);
+    expect(tag.frameListByFrameId("TXXX")).toHaveLength(1);
+    expect(tag.properties().get("COMMENT")).toEqual(["a", "b"]);
+  });
+
+  it("keeps mixed frame types in their original order", () => {
+    const tag = new Id3v2Tag();
+    const custom = new UserTextIdentificationFrame();
+    custom.fieldList = ["COMMENT", "first"];
+    tag.addFrame(custom);
+    const comment = addComment(tag, "eng", "second");
+    expect(tag.properties().get("COMMENT")).toEqual(["first", "second"]);
+    tag.setProperties(tag.properties());
+    expect(tag.frameList[0]).toBe(custom);
+    expect(tag.frameList[1]).toBe(comment);
+    expect(tag.properties().get("COMMENT")).toEqual(["first", "second"]);
+  });
+});
+
+it.each([255, 256, 300])("renders at most 255 %i ID3v2 chapter references", count => {
+  // C++: TestID3v2::testRenderTableOfContentsFrameWithManyChildren (upstream 747c6ca1).
+  const frame = new TableOfContentsFrame(ByteVector.fromString("T"));
+  frame.elementId = ByteVector.fromString("T");
+  for (let i = 0; i < count; i++) frame.addChildElement(ByteVector.fromString(`C${i}`));
+  const title = new TextIdentificationFrame(ByteVector.fromString("TIT2"), StringType.Latin1);
+  title.text = "TC1";
+  frame.addEmbeddedFrame(title);
+  const result = Id3v2FrameFactory.instance.createFrame(frame.render(4), new Id3v2Header());
+  const parsed = result.frame as TableOfContentsFrame;
+  expect(parsed.childElements).toHaveLength(255);
+  expect(parsed.childElements[254].toString()).toBe("C254");
+  expect(parsed.embeddedFrameList).toHaveLength(1);
+  expect(parsed.embeddedFrameList[0].header.frameId.toString()).toBe("TIT2");
+});
+
+it("edits representable ID3v2 property frames in place, preserving metadata and order", () => {
+  // C++: TestID3v2::testSetPropertiesUpdatesFrameInPlace (upstream 80e42828).
+  const tag = new Id3v2Tag();
+  const title = new TextIdentificationFrame(ByteVector.fromString("TIT2"), StringType.Latin1);
+  title.text = "Title";
+  const comment = new CommentsFrame(StringType.Latin1);
+  comment.language = ByteVector.fromString("deu");
+  comment.text = "hallo";
+  const lyrics = new UnsynchronizedLyricsFrame(StringType.Latin1);
+  lyrics.language = ByteVector.fromString("deu");
+  lyrics.text = "la la";
+  const userText = new UserTextIdentificationFrame(StringType.Latin1);
+  userText.fieldList = ["MyTag", "x"];
+  for (const frame of [title, comment, lyrics, userText]) tag.addFrame(frame);
+  const next = tag.properties();
+  next.replace("TITLE", ["Title, edited"]);
+  next.replace("COMMENT", ["tschuess"]);
+  next.replace("LYRICS", ["la la la"]);
+  next.replace("MYTAG", ["y"]);
+  expect(tag.setProperties(next).size).toBe(0);
+  expect(tag.frameList[0]).toBe(title);
+  expect(tag.frameList[1]).toBe(comment);
+  expect(tag.frameList[2]).toBe(lyrics);
+  expect(tag.frameList[3]).toBe(userText);
+  expect(title.encoding).toBe(StringType.Latin1);
+  expect(comment.language.toString()).toBe("deu");
+  expect(lyrics.language.toString()).toBe("deu");
+  expect(userText.description).toBe("MyTag");
+  expect(tag.properties().get("MYTAG")).toEqual(["y"]);
+  const replacement = new PropertyMap();
+  replacement.replace("COMMENT", ["a", "b"]);
+  expect(tag.setProperties(replacement).size).toBe(0);
+  expect(tag.frameListByFrameId("COMM")).toHaveLength(0);
+  expect(tag.frameListByFrameId("TXXX")).toHaveLength(1);
+  expect(tag.properties().get("MYTAG")).toBeUndefined();
+  expect(tag.properties().get("COMMENT")).toEqual(["a", "b"]);
+});
+
+it("continues at the next legitimate frame when the factory cannot read one frame", async () => {
+  // C++: ID3v2::Tag::parse in id3v2tag.cpp (upstream 40503ebd).
+  // Use a normal rendered tag and simulate the internal parser failure.
+  const source = new Id3v2Tag();
+  source.title = "Title";
+  source.album = "Album";
+  source.artist = "Artist";
+  const stream = new ByteVectorStream(source.render(4));
+  const factory = Id3v2FrameFactory.instance;
+  const original = factory.createFrame.bind(factory);
+  const spy = vi.spyOn(factory, "createFrame").mockImplementation((data, header, offset) =>
+    data.mid(offset ?? 0, 4).toString() === "TALB"
+      ? { frame: null, size: 0 }
+      : original(data, header, offset),
+  );
+  try {
+    const got = await Id3v2Tag.readFrom(stream, 0);
+    expect(got.title).toBe("Title");
+    expect(got.album).toBe("");
+    expect(got.artist).toBe("Artist");
+  } finally {
+    spy.mockRestore();
+  }
 });

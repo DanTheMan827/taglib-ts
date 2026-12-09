@@ -7,6 +7,8 @@ import type { IOStream } from "../toolkit/ioStream.js";
 import type { offset_t } from "../toolkit/types.js";
 import { Position } from "../toolkit/types.js";
 
+const MAX_APE_ITEM_COUNT = 50_000;
+
 // =============================================================================
 // ApeItemType
 // =============================================================================
@@ -75,8 +77,19 @@ export class ApeItem {
 
     if (item.type === ApeItemType.Text || item.type === ApeItemType.Locator) {
       const raw = data.mid(offset, valueLength).toString(StringType.UTF8);
-      // Multiple values are separated by null bytes
-      item.values = raw.split("\0");
+      // Bound text fields before splitting a value into many short strings.
+      if (item.type === ApeItemType.Text) {
+        const maxValues = Math.min(50_000, Math.max(1024, Math.floor(valueLength / 32)));
+        const values = raw.split("\0", maxValues + 1);
+        // Native ByteVectorList::split omits a final empty value after a delimiter.
+        if (values.length <= maxValues || values[maxValues] === "" &&
+          values.join("\0").length === raw.length) {
+          if (values[values.length - 1] === "") values.pop();
+          item.values = values;
+        }
+      } else {
+        item.values = raw.split("\0");
+      }
     } else {
       item.binaryData = data.mid(offset, valueLength);
     }
@@ -399,7 +412,7 @@ export class ApeTag extends Tag {
     const itemData = await stream.readBlock(dataSize);
 
     let pos = 0;
-    for (let i = 0; i < footer.itemCount && pos < itemData.length; i++) {
+    for (let i = 0; i < Math.min(footer.itemCount, MAX_APE_ITEM_COUNT) && pos < itemData.length; i++) {
       const result = ApeItem.parse(itemData, pos);
       if (!result) break;
       tag._items.push(result.item);

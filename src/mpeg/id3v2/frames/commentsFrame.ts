@@ -1,6 +1,7 @@
 /** @packageDocumentation ID3v2 comments frame (COMM). Stores free-form comments with language and description. */
 
 import { ByteVector, StringType } from "../../../byteVector.js";
+import { textEncodingFromByte } from "../../../toolkit/fileEnums.js";
 import {
   Id3v2Frame,
   Id3v2FrameHeader,
@@ -147,7 +148,7 @@ export class CommentsFrame extends Id3v2Frame {
   protected parseFields(data: ByteVector, _version: number): void {
     if (data.length < 4) return;
 
-    this._encoding = data.get(0) as StringType;
+    this._encoding = textEncodingFromByte(data.get(0));
     this._language = data.mid(1, 3);
 
     const ntSize = nullTerminatorSize(this._encoding);
@@ -169,16 +170,17 @@ export class CommentsFrame extends Id3v2Frame {
 
   /**
    * Renders the COMM frame field data to bytes.
-   * @param _version - ID3v2 version number (unused for COMM rendering).
+   * @param version - Target ID3v2 version.
    * @returns A `ByteVector` containing the encoded COMM field data.
    */
-  protected renderFields(_version: number): ByteVector {
+  protected renderFields(version: number): ByteVector {
     // Auto-upgrade: if description or text contains non-Latin1 characters,
     // use UTF-8 instead (matching C++ TagLib's CommentsFrame::renderFields()).
-    const encoding = this._encoding === StringType.Latin1 &&
+    const preferred = this._encoding === StringType.Latin1 &&
       (needsNonLatin1Encoding(this._description) || needsNonLatin1Encoding(this._text))
       ? StringType.UTF8
       : this._encoding;
+    const encoding = version < 4 && preferred !== StringType.Latin1 ? StringType.UTF16 : preferred;
     const v = new ByteVector();
     v.append(encoding);
     // Match C++: d->language.size() == 3 ? d->language : "XXX"

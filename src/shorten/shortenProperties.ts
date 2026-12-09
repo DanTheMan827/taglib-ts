@@ -61,13 +61,15 @@ export class ShortenProperties extends AudioProperties {
       this._bitsPerSample = values.bitsPerSample;
       this._sampleFrames = values.sampleFrames;
 
-      this._bitrate = Math.round(
-        this._sampleRate * this._bitsPerSample * this._channelCount / 1000.0 + 0.5,
-      );
+      const bitrate = (this._sampleRate * this._bitsPerSample * this._channelCount) / 1000.0;
+      if (bitrate >= 0 && bitrate + 0.5 <= 0x7fffffff) {
+        this._bitrate = Math.trunc(bitrate + 0.5);
+      }
       if (this._sampleRate > 0) {
-        this._lengthMs = Math.round(
-          (this._sampleFrames * 1000.0) / this._sampleRate + 0.5,
-        );
+        const length = (this._sampleFrames * 1000.0) / this._sampleRate;
+        if (length > 0 && length + 0.5 <= 0x7fffffff) {
+          this._lengthMs = Math.trunc(length + 0.5);
+        }
       }
     }
   }

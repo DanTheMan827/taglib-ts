@@ -71,7 +71,8 @@ function renderHeaderPages(
     fullPage[0] = 0x4F; fullPage[1] = 0x67; fullPage[2] = 0x67; fullPage[3] = 0x53;
     fullPage[4] = 0;
     fullPage[5] = headerType;
-    // Granule position = 0 for all header pages
+    // A page on which no packet ends has an unknown granule position (-1).
+    if (lacingValues.length > 0 && lacingValues.every(value => value === 255)) fullPage.fill(255, 6, 14);
     fullPage[14] = serialNumber & 0xFF;
     fullPage[15] = (serialNumber >> 8) & 0xFF;
     fullPage[16] = (serialNumber >> 16) & 0xFF;
@@ -231,7 +232,7 @@ function renderNonBosPages(
     fullPage[0] = 0x4F; fullPage[1] = 0x67; fullPage[2] = 0x67; fullPage[3] = 0x53;
     fullPage[4] = 0;
     fullPage[5] = headerType;
-    // granule = 0
+    if (lacingValues.length > 0 && lacingValues.every(value => value === 255)) fullPage.fill(255, 6, 14);
     fullPage[14] = serialNumber & 0xFF;
     fullPage[15] = (serialNumber >> 8) & 0xFF;
     fullPage[16] = (serialNumber >> 16) & 0xFF;
@@ -294,16 +295,27 @@ function renderNonBosPages(
  * starting from 0, and concatenate them into a single Uint8Array.
  * CRCs are recomputed after renumbering.
  */
-function renumberAndConcatenate(pages: Uint8Array[], _serialNumber: number): Uint8Array {
-  let totalSize = 0;
-  for (const p of pages) totalSize += p.length;
+function renumberAndConcatenate(
+  pages: Uint8Array[],
+  offsets: number[],
+  otherPages: { offset: number; data: Uint8Array }[],
+): Uint8Array {
+  const totalSize = pages.reduce((sum, page) => sum + page.length, 0)
+    + otherPages.reduce((sum, page) => sum + page.data.length, 0);
   const output = new Uint8Array(totalSize);
   let writeOffset = 0;
+  let other = 0;
+  const append = (page: Uint8Array): void => {
+    output.set(page, writeOffset);
+    writeOffset += page.length;
+  };
   for (let seqNum = 0; seqNum < pages.length; seqNum++) {
-    const adjusted = adjustPageSequence(pages[seqNum], seqNum);
-    output.set(adjusted, writeOffset);
-    writeOffset += adjusted.length;
+    while (other < otherPages.length && otherPages[other].offset < offsets[seqNum]) {
+      append(otherPages[other++].data);
+    }
+    append(adjustPageSequence(pages[seqNum], seqNum));
   }
+  while (other < otherPages.length) append(otherPages[other++].data);
   return output;
 }
 
@@ -329,8 +341,11 @@ export abstract class OggFile extends File {
   private _packets: Map<number, ByteVector> = new Map();
   /** Packets that have been modified in memory and not yet flushed to disk. */
   private _dirtyPackets: Map<number, ByteVector> = new Map();
-  /** OGG serial number of the first (and only) logical bitstream encountered. */
+  /** Serial number used for packets, selected from the leading BOS pages. */
+  private _selectedSerialNumber: number | null = null;
   private _serialNumber: number = 0;
+  /** Pages of the other logical bitstreams, copied without renumbering. */
+  private _otherPages: { offset: number; data: Uint8Array }[] = [];
 
   /**
    * Constructs an OggFile backed by the given stream.
@@ -351,9 +366,39 @@ export abstract class OggFile extends File {
     return 3;
   }
 
+  /** Select the first logical stream beginning with the given identification header. */
+  protected async selectStream(magic: ByteVector): Promise<void> {
+    const fileLength = await this.fileLength();
+    for (let offset = 0; offset < fileLength;) {
+      const page = await OggPageHeader.parse(this._stream, offset);
+      if (!page?.isValid || !page.isFirstPage || page.totalSize > fileLength - offset) return;
+      if ((page.packetSizes[0] ?? 0) >= magic.length) {
+        await this._stream.seek(offset + page.headerSize, Position.Beginning);
+        if ((await this._stream.readBlock(magic.length)).equals(magic)) {
+          this._selectedSerialNumber = page.serialNumber;
+          return;
+        }
+      }
+      offset += page.totalSize;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Packet access
   // ---------------------------------------------------------------------------
+
+  /**
+   * Maximum bytes to assemble for a logical packet, based on its codec.
+   * @param _index - Index of the packet being assembled.
+   * @param _identification - Completed identification packet, when available.
+   * @param _previousPacket - Completed packet immediately before this one.
+   * @returns The packet's assembly limit, or Infinity for unbounded packets.
+   */
+  protected maxPacketAssemblySize(
+    _index: number, _identification?: ByteVector, _previousPacket?: ByteVector,
+  ): number {
+    return Number.POSITIVE_INFINITY;
+  }
 
   /**
    * Retrieve a logical packet by its zero-based index.
@@ -433,6 +478,7 @@ export abstract class OggFile extends File {
     // Work on a mutable copy of the raw page list.
     // We'll replace slices of it as we process dirty packets.
     const pages: Uint8Array[] = [...this._pageRawData];
+    const pageOffsets: number[] = [...this._pageOffsets];
     const pageFirstPktIdx: number[] = [...this._pageFirstPktIdx];
 
     // Process each dirty packet using C++'s incremental approach.
@@ -505,6 +551,9 @@ export abstract class OggFile extends File {
 
       // Replace pages[pStart..pEnd] with newRawPages (temporarily unsequenced)
       pages.splice(pStart, oldPageCount, ...newRawPages);
+      // Keep the physical slots of the selected pages; extra pages share the final slot.
+      const slots = newRawPages.map((_, i) => pageOffsets[Math.min(pStart + i, pEnd)]);
+      pageOffsets.splice(pStart, oldPageCount, ...slots);
       // Update pageFirstPktIdx: fill newPageCount entries with firstPktOnPage
       const newPFPI = new Array(newPageCount).fill(firstPktOnPage);
       pageFirstPktIdx.splice(pStart, oldPageCount, ...newPFPI);
@@ -519,7 +568,7 @@ export abstract class OggFile extends File {
     }
 
     // --- assign final sequence numbers and recompute CRCs ---
-    const output = renumberAndConcatenate(pages, this._serialNumber);
+    const output = renumberAndConcatenate(pages, pageOffsets, this._otherPages);
 
     await this._stream.seek(0, Position.Beginning);
     await this._stream.truncate(0);
@@ -551,6 +600,7 @@ export abstract class OggFile extends File {
     this._pageOffsets = [];
     this._pageRawData = [];
     this._pageFirstPktIdx = [];
+    this._otherPages = [];
     this._packets.clear();
 
     let offset = 0;
@@ -558,25 +608,30 @@ export abstract class OggFile extends File {
     let packetIndex = 0;
     let currentPacket = new ByteVector();
     let continued = false;
+    let selectedSerialNumber = this._selectedSerialNumber;
+    let selectedStreamEnded = false;
 
     while (offset < fileLen) {
       const page = await OggPageHeader.parse(this._stream, offset);
-      if (!page || !page.isValid) break;
+      if (!page?.isValid || page.totalSize > fileLen - offset) break;
+      selectedSerialNumber ??= page.serialNumber;
 
-      this._pages.push(page);
-      this._pageOffsets.push(offset);
-
-      // Record the packet index at the start of this page
-      this._pageFirstPktIdx.push(packetIndex);
-
-      // Read raw page bytes for later verbatim copying
+      // Capture physical page bytes separately from logical packet indexing.
       await this._stream.seek(offset, Position.Beginning);
       const rawBv = await this._stream.readBlock(page.totalSize);
-      this._pageRawData.push(new Uint8Array(rawBv.data));
-
-      if (this._pages.length === 1) {
-        this._serialNumber = page.serialNumber;
+      const raw = new Uint8Array(rawBv.data);
+      if (page.serialNumber !== selectedSerialNumber || selectedStreamEnded) {
+        this._otherPages.push({ offset, data: raw });
+        offset += page.totalSize;
+        continue;
       }
+
+      this._serialNumber = selectedSerialNumber;
+      this._pages.push(page);
+      this._pageOffsets.push(offset);
+      this._pageFirstPktIdx.push(packetIndex);
+      this._pageRawData.push(raw);
+      selectedStreamEnded = page.isLastPage;
 
       // Read page payload for packet reassembly
       await this._stream.seek(offset + page.headerSize, Position.Beginning);
@@ -589,10 +644,19 @@ export abstract class OggFile extends File {
 
       for (let i = 0; i < sizes.length; i++) {
         const size = sizes[i];
+        const extendsPrevious = i === 0 && page.isContinuation && continued;
+        const assembledLength = extendsPrevious ? currentPacket.length : 0;
+        const packetLimit = this.maxPacketAssemblySize(
+          packetIndex, this._packets.get(0), this._packets.get(packetIndex - 1),
+        );
+        if (size > packetLimit - assembledLength) {
+          this._valid = false;
+          return;
+        }
         const chunk = payload.mid(payloadOffset, size);
         payloadOffset += size;
 
-        if (i === 0 && page.isContinuation && continued) {
+        if (extendsPrevious) {
           currentPacket.append(chunk);
         } else {
           currentPacket = ByteVector.fromByteVector(chunk);

@@ -1266,3 +1266,46 @@ describe("OGG page structure validation", () => {
     expect(headerPageCount).toBeGreaterThanOrEqual(2);
   });
 });
+
+describeIfC("Exact native audio properties after range checking", () => {
+  // C++: ebmlmkinfo.cpp, ebmlmktracks.cpp, wavproperties.cpp, shortenproperties.cpp,
+  // trueaudioproperties.cpp and wavpackproperties.cpp (upstream 8a78c5e5).
+  for (const fileName of ["no-tags.mka", "empty.wav", "2sec-silence.shn", "empty.tta", "click.wv"]) {
+    it(`${fileName}: duration, bitrate, sample rate and channels equal native TagLib`, async () => {
+      const bytes = new Uint8Array(readTestData(fileName));
+      const native = validateWithC(bytes, fileName.slice(fileName.lastIndexOf(".")));
+      const ref = await FileRef.fromByteArray(bytes, fileName);
+      const props = ref.audioProperties();
+      expect(native.valid).toBe(true);
+      expect(props).not.toBeNull();
+      expect(props!.lengthInMilliseconds).toBe(native.durationMs);
+      expect(props!.bitrate).toBe(native.bitrate);
+      expect(props!.sampleRate).toBe(native.sampleRate);
+      expect(props!.channels).toBe(native.channels);
+    });
+  }
+});
+
+describeIfC("XM tracker compatibility", () => {
+  it("reads metadata when the tracker left the sample header size unspecified", async () => {
+    // C++: XM::File::read() in xmfile.cpp (upstream 94f7b5af).
+    const bytes = new Uint8Array(readTestData("test.xm"));
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let instrument = 60 + view.getUint32(60, true);
+    for (let i = 0; i < view.getUint16(70, true); i++) {
+      instrument += view.getUint32(instrument, true) + view.getUint16(instrument + 7, true);
+    }
+    expect(view.getUint16(instrument + 27, true)).toBeGreaterThan(0);
+    expect(view.getUint32(instrument + 29, true)).toBe(40);
+    const standard = validateWithC(bytes, ".xm");
+    view.setUint32(instrument + 29, 0, true);
+    const native = validateWithC(bytes, ".xm");
+    const ref = await FileRef.fromByteArray(bytes, "test.xm");
+    expect(native.valid).toBe(true);
+    expect(native.title).toBe(standard.title);
+    expect(native.comment).toBe(standard.comment);
+    expect(ref.tag()!.title).toBe(native.title);
+    expect(ref.tag()!.comment).toBe(native.comment);
+    expect(ref.audioProperties()!.channels).toBe(native.channels);
+  });
+});

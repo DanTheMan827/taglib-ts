@@ -19,6 +19,7 @@ import { Variant, type VariantMap } from "../toolkit/variant.js";
 
 const FLAC_MAGIC = ByteVector.fromString("fLaC", StringType.Latin1);
 const LAST_BLOCK_FLAG = 0x80;
+const MAX_FLAC_METADATA_BLOCK_COUNT = 50_000;
 const MIN_PADDING_LENGTH = 4096;
 const MAX_PADDING_LENGTH = 1024 * 1024;
 
@@ -472,7 +473,6 @@ export class FlacFile extends File {
    * carrying either the FLAC foreign-metadata application ID `"riff"` (with
    * an iXML RIFF chunk as payload) or the direct application ID `"iXML"`.
    *
-   * @see {@link setiXMLData}
    * @see {@link hasiXMLData}
    */
   get iXMLData(): string {
@@ -611,7 +611,7 @@ export class FlacFile extends File {
         if (numColorsV) pic.numColors = numColorsV.toInt();
         const colorDepthV = m.get("colorDepth");
         if (colorDepthV) pic.colorDepth = colorDepthV.toInt();
-        this._pictures.push(pic);
+        if (pic.isValid) this._pictures.push(pic);
       }
       return true;
     }
@@ -720,7 +720,13 @@ export class FlacFile extends File {
 
     let xiphCommentData: ByteVector | null = null;
 
+    let blockCount = 0;
     while (true) {
+      if (blockCount++ >= MAX_FLAC_METADATA_BLOCK_COUNT) {
+        this._valid = false;
+        return;
+      }
+
       await this.seek(nextBlockOffset);
       const header = await this.readBlock(4);
       if (header.length < 4) {
@@ -761,7 +767,7 @@ export class FlacFile extends File {
         // Ignore duplicate Vorbis Comment blocks
       } else if (blockType === BlockType.Picture) {
         const pic = FlacPicture.parse(data);
-        this._pictures.push(pic);
+        if (pic.isValid) this._pictures.push(pic);
         // Don't store picture blocks in _blocks – they're managed separately
       } else if (blockType === BlockType.Padding) {
         // Skip padding blocks

@@ -89,7 +89,7 @@ export async function detectByContent(stream: IOStream): Promise<string | null> 
 
   if (
     header.length >= 12 &&
-    header.mid(0, 4).toString(StringType.Latin1) === "RIFF" &&
+    ["RIFF", "RF64", "BW64"].includes(header.mid(0, 4).toString(StringType.Latin1)) &&
     header.mid(8, 4).toString(StringType.Latin1) === "WAVE"
   )
     return "wav";

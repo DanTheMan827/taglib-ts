@@ -122,7 +122,7 @@ const NAME_HANDLER_MAP = new Map<string, ItemHandlerType>([
   ["rate", ItemHandlerType.TextOrInt],
   ["tvsn", ItemHandlerType.UInt],
   ["tves", ItemHandlerType.UInt],
-  ["cnID", ItemHandlerType.UInt],
+  ["cnID", ItemHandlerType.LongLong],
   ["sfID", ItemHandlerType.UInt],
   ["atID", ItemHandlerType.UInt],
   ["geID", ItemHandlerType.UInt],
@@ -163,6 +163,7 @@ const NAME_PROPERTY_PAIRS: [string, string][] = [
   ["disk", "DISCNUMBER"],
   ["cpil", "COMPILATION"],
   ["tmpo", "BPM"],
+  ["rate", "RATING"],
   ["cprt", "COPYRIGHT"],
   ["\u00A9lyr", "LYRICS"],
   ["\u00A9too", "ENCODING"],
@@ -453,15 +454,18 @@ function parseData2(
 
     const name = data.mid(pos + 4, 4).toString(StringType.Latin1);
     const flags = data.toUInt(pos + 8);
+    const type = flags <= AtomDataType.TypeUndefined
+      ? flags as AtomDataType
+      : AtomDataType.TypeUndefined;
 
     if (freeForm && i < 2) {
       if (i === 0 && name !== "mean") return result;
       if (i === 1 && name !== "name") return result;
-      result.push({ type: flags as AtomDataType, data: data.mid(pos + 12, length - 12) });
+      result.push({ type, data: data.mid(pos + 12, length - 12) });
     } else {
       if (name !== "data") return result;
       if (expectedFlags === -1 || flags === expectedFlags) {
-        result.push({ type: flags as AtomDataType, data: data.mid(pos + 16, length - 16) });
+        result.push({ type, data: data.mid(pos + 16, length - 16) });
       }
     }
     pos += length;
@@ -628,6 +632,20 @@ function parseFreeForm(
   return [_atomName, Mp4Item.invalid()];
 }
 
+const PNG_SIGNATURE = new ByteVector(Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a));
+const GIF_SIGNATURE = ByteVector.fromString("GIF8", StringType.Latin1);
+
+function detectCoverArtFormat(payload: ByteVector): Mp4CoverArtFormat {
+  if (payload.length >= 2 && payload.get(0) === 0xff && payload.get(1) === 0xd8) {
+    return Mp4CoverArtFormat.JPEG;
+  }
+  if (payload.startsWith(PNG_SIGNATURE)) return Mp4CoverArtFormat.PNG;
+  if (payload.length >= 6 && payload.startsWith(GIF_SIGNATURE)) return Mp4CoverArtFormat.GIF;
+  if (payload.length >= 14 && payload.get(0) === 0x42 && payload.get(1) === 0x4d
+      && payload.toUInt(6, false) === 0) return Mp4CoverArtFormat.BMP;
+  return Mp4CoverArtFormat.Unknown;
+}
+
 function parseCovr(name: string, data: ByteVector): [string, Mp4Item] {
   const arts: Mp4CoverArt[] = [];
   let pos = 0;
@@ -639,15 +657,11 @@ function parseCovr(name: string, data: ByteVector): [string, Mp4Item] {
     const flags = data.toUInt(pos + 8);
     if (atomName !== "data") break;
 
-    if (
-      flags === AtomDataType.TypeJPEG ||
-      flags === AtomDataType.TypePNG ||
-      flags === AtomDataType.TypeBMP ||
-      flags === AtomDataType.TypeGIF ||
-      flags === AtomDataType.TypeImplicit
-    ) {
-      arts.push(new Mp4CoverArt(flags as unknown as Mp4CoverArtFormat, data.mid(pos + 16, length - 16)));
-    }
+    const payload = data.mid(pos + 16, length - 16);
+    const recognized = flags === AtomDataType.TypeJPEG || flags === AtomDataType.TypePNG
+      || flags === AtomDataType.TypeBMP || flags === AtomDataType.TypeGIF || flags === AtomDataType.TypeImplicit;
+    const format = recognized ? flags as unknown as Mp4CoverArtFormat : detectCoverArtFormat(payload);
+    arts.push(new Mp4CoverArt(format, payload));
     pos += length;
   }
   return [name, arts.length > 0 ? Mp4Item.fromCoverArtList(arts) : Mp4Item.invalid()];
@@ -861,8 +875,13 @@ function itemFromProperty(
       return [name, Mp4Item.fromInt(parseInt(values[0], 10) || 0)];
     case ItemHandlerType.UInt:
       return [name, Mp4Item.fromUInt(parseInt(values[0], 10) || 0)];
-    case ItemHandlerType.LongLong:
-      return [name, Mp4Item.fromLongLong(BigInt(parseInt(values[0], 10) || 0))];
+    case ItemHandlerType.LongLong: {
+      const decimal = /^[+-]?\d+/.exec(values[0].trimStart())?.[0];
+      const parsed = decimal === undefined ? 0n : BigInt(decimal);
+      const min = -(1n << 63n);
+      const max = (1n << 63n) - 1n;
+      return [name, Mp4Item.fromLongLong(parsed < min ? min : parsed > max ? max : parsed)];
+    }
     case ItemHandlerType.Byte:
       return [name, Mp4Item.fromByte(parseInt(values[0], 10) || 0)];
     case ItemHandlerType.Bool:
@@ -1181,6 +1200,7 @@ export class Mp4Tag extends Tag {
       // Update stco (32-bit chunk offsets)
       for (const atom of moov.findAll("stco", true)) {
         if (atom.offset > offset) atom.addToOffset(delta);
+        if (atom.length < 16) continue;
         await this._stream.seek(atom.offset + 12);
         const data = await this._stream.readBlock(atom.length - 12);
         let count = data.toUInt();
@@ -1197,6 +1217,7 @@ export class Mp4Tag extends Tag {
       // Update co64 (64-bit chunk offsets)
       for (const atom of moov.findAll("co64", true)) {
         if (atom.offset > offset) atom.addToOffset(delta);
+        if (atom.length < 20) continue;
         await this._stream.seek(atom.offset + 12);
         const data = await this._stream.readBlock(atom.length - 12);
         let count = data.toUInt();
@@ -1216,6 +1237,7 @@ export class Mp4Tag extends Tag {
     if (moof) {
       for (const atom of moof.findAll("tfhd", true)) {
         if (atom.offset > offset) atom.addToOffset(delta);
+        if (atom.length < 24) continue;
         await this._stream.seek(atom.offset + 9);
         const data = await this._stream.readBlock(atom.length - 9);
         const flags = data.toUInt(0, 3);

@@ -9,7 +9,7 @@ import type { IOStream } from "../../toolkit/ioStream.js";
 import { Id3v2Header } from "./id3v2Header.js";
 import { Id3v2ExtendedHeader } from "./id3v2ExtendedHeader.js";
 import { Id3v2Footer } from "./id3v2Footer.js";
-import type { Id3v2Frame } from "./id3v2Frame.js";
+import { Id3v2FrameHeader, type Id3v2Frame } from "./id3v2Frame.js";
 import { Id3v2FrameFactory } from "./id3v2FrameFactory.js";
 import { SynchData } from "./id3v2SynchData.js";
 import { TextIdentificationFrame, UserTextIdentificationFrame } from "./frames/textIdentificationFrame.js";
@@ -17,7 +17,7 @@ import { CommentsFrame } from "./frames/commentsFrame.js";
 import { AttachedPictureFrame, PictureType } from "./frames/attachedPictureFrame.js";
 import { UniqueFileIdentifierFrame } from "./frames/uniqueFileIdentifierFrame.js";
 import { UnsynchronizedLyricsFrame } from "./frames/unsynchronizedLyricsFrame.js";
-import { UserUrlLinkFrame } from "./frames/urlLinkFrame.js";
+import { UrlLinkFrame, UserUrlLinkFrame } from "./frames/urlLinkFrame.js";
 import { genre as id3v1Genre } from "../id3v1/id3v1Genres.js";
 
 /**
@@ -90,60 +90,19 @@ for (const [fid, prop] of frameIdToProperty) {
 }
 
 /**
- * Parse ID3v1-style genre references from a TCON field value.
- * Handles formats like "(17)", "17", "(17)Rock", "(17)(18)", etc.
- *
- * @param genreStr - The raw TCON frame value string.
- * @returns A human-readable genre string, with multiple genres joined by `" / "`.
+ * Resolve a normalized ID3v2 genre field to its name or literal value.
+ * @param value - One TCON value.
+ * @returns The named genre for an ID3v1 code, or the original text.
  */
-function parseGenreString(genreStr: string): string {
-  if (!genreStr) return "";
-
-  const results: string[] = [];
-  let remaining = genreStr;
-
-  // Match parenthesized numbers like (17) and bare numbers
-  const parenRegex = /^\((\d+)\)/;
-  const bareNumberRegex = /^(\d+)$/;
-
-  while (remaining.length > 0) {
-    const parenMatch = remaining.match(parenRegex);
-    if (parenMatch) {
-      const index = parseInt(parenMatch[1], 10);
-      const genreName = id3v1Genre(index);
-      if (genreName) {
-        results.push(genreName);
-      }
-      remaining = remaining.substring(parenMatch[0].length);
-      continue;
-    }
-
-    // If what remains is a bare number, try to look it up
-    const bareMatch = remaining.match(bareNumberRegex);
-    if (bareMatch) {
-      const index = parseInt(bareMatch[1], 10);
-      const genreName = id3v1Genre(index);
-      if (genreName) {
-        results.push(genreName);
-      } else {
-        results.push(remaining);
-      }
-      break;
-    }
-
-    // Find the next paren group or take the rest as-is
-    const nextParen = remaining.indexOf("(");
-    if (nextParen > 0) {
-      results.push(remaining.substring(0, nextParen));
-      remaining = remaining.substring(nextParen);
-    } else {
-      results.push(remaining);
-      break;
-    }
+function genreFieldValue(value: string): string {
+  if (/^[+-]?\d+$/.test(value.trim())) {
+    const index = Number(value);
+    if (index >= 0 && index <= 255) return id3v1Genre(index);
   }
-
-  return results.join(" / ");
+  return value;
 }
+
+const MAX_ID3V2_FRAME_COUNT = 50_000;
 
 /**
  * ID3v2 tag implementation.
@@ -218,6 +177,7 @@ export class Id3v2Tag extends Tag {
 
     // Parse frames
     const headerSize = version < 3 ? 6 : 10;
+    let frameCount = 0;
 
     while (pos + headerSize <= frameData.length) {
       // Check for padding (all zeros)
@@ -229,9 +189,20 @@ export class Id3v2Tag extends Tag {
         }
       }
       if (isPadding) break;
+      if (frameCount++ >= MAX_ID3V2_FRAME_COUNT) break;
 
       const result = frameFactory.createFrame(frameData, header, pos);
       if (!result.frame || result.size === 0) {
+        const unreadable = new Id3v2FrameHeader(frameData.mid(pos, headerSize), version);
+        const next = pos + headerSize + unreadable.frameSize;
+        if (next === frameData.length) break;
+        const idLength = version < 3 ? 3 : 4;
+        if (next > pos && next < frameData.length &&
+          (frameData.get(next) === 0 || (next + idLength <= frameData.length &&
+            /^[A-Z0-9]+$/.test(frameData.mid(next, idLength).toString(StringType.Latin1))))) {
+          pos = next;
+          continue;
+        }
         break;
       }
 
@@ -328,8 +299,10 @@ export class Id3v2Tag extends Tag {
 
   /** Gets the genre, resolving any ID3v1 numeric references in the TCON frame. */
   get genre(): string {
-    const raw = this._getTextFrameValue("TCON");
-    return parseGenreString(raw);
+    const frame = this.frameListByFrameId("TCON")[0];
+    if (!(frame instanceof TextIdentificationFrame)) return "";
+    const values = frame.fieldList.filter(Boolean).map(genreFieldValue);
+    return [...new Set(values)].join(" / ");
   }
 
   /**
@@ -559,166 +532,156 @@ export class Id3v2Tag extends Tag {
   // ---------------------------------------------------------------------------
 
   /**
-   * Returns a `PropertyMap` built from all frames in the tag.
-   * Text frames are mapped using {@link frameIdToProperty}; TXXX/COMM/USLT/WXXX/UFID
-   * frames receive special handling.
-   *
+   * Translate a single frame into its property name and ordered values.
+   * @param frame - Frame supplying the property.
+   * @returns A single property entry, or undefined when it is not representable.
+   */
+  private frameProperty(frame: Id3v2Frame): [string, string[]] | undefined {
+    const frameId = frame.header.frameId.toString(StringType.Latin1);
+    const propName = frameIdToProperty.get(frameId);
+
+    if (frame instanceof UserTextIdentificationFrame) {
+      const values = frame.fieldList.slice(1);
+      return frame.description && values.length ? [frame.description.toUpperCase(), values] : undefined;
+    }
+    if (frame instanceof UniqueFileIdentifierFrame &&
+      frame.owner === "http://musicbrainz.org" && frame.identifier.length > 0) {
+      return ["MUSICBRAINZ_TRACKID", [frame.identifier.toString(StringType.Latin1)]];
+    }
+    if (frame instanceof CommentsFrame && frame.text) return ["COMMENT", [frame.text]];
+    if (frame instanceof UnsynchronizedLyricsFrame && frame.text) return ["LYRICS", [frame.text]];
+    if (frame instanceof UserUrlLinkFrame && frame.description && frame.url) {
+      return [frame.description.toUpperCase(), [frame.url]];
+    }
+    if (propName && frame instanceof UrlLinkFrame && frame.url) return [propName, [frame.url]];
+    if (propName && frame instanceof TextIdentificationFrame && frame.fieldList.length > 0) {
+      return [propName, frameId === "TCON" ? frame.fieldList.map(genreFieldValue) : frame.fieldList];
+    }
+    return undefined;
+  }
+
+  /**
+   * Returns metadata properties in frame order, combining values shared by several frames.
    * @returns The populated property map.
    */
   override properties(): PropertyMap {
     const map = new PropertyMap();
-
     for (const frame of this._frames) {
+      const property = this.frameProperty(frame);
+      if (property) {
+        map.insert(...property);
+        continue;
+      }
       const frameId = frame.header.frameId.toString(StringType.Latin1);
-      const propName = frameIdToProperty.get(frameId);
-
-      if (frameId === "TXXX" && frame instanceof UserTextIdentificationFrame) {
-        const desc = frame.description;
-        if (desc) {
-          const values = frame.text ? [frame.text] : [];
-          if (values.length > 0) {
-            map.replace(desc.toUpperCase(), values);
-          }
-        }
-        continue;
-      }
-
-      if (frameId === "UFID" && frame instanceof UniqueFileIdentifierFrame) {
-        if (frame.owner === "http://musicbrainz.org") {
-          const id = frame.identifier;
-          if (id && id.length > 0) {
-            map.replace("MUSICBRAINZ_TRACKID", [id.toString(StringType.Latin1)]);
-          }
-        }
-        continue;
-      }
-
-      if (frameId === "COMM" && frame instanceof CommentsFrame) {
-        const text = frame.text;
-        if (text) {
-          const existing = map.get("COMMENT");
-          if (existing) {
-            existing.push(text);
-          } else {
-            map.replace("COMMENT", [text]);
-          }
-        }
-        continue;
-      }
-
-      if (frameId === "USLT" && frame instanceof UnsynchronizedLyricsFrame) {
-        const text = frame.text;
-        if (text) {
-          map.replace("LYRICS", [text]);
-        }
-        continue;
-      }
-
-      if (frameId === "WXXX" && frame instanceof UserUrlLinkFrame) {
-        const desc = frame.description;
-        const url = frame.url;
-        if (desc && url) {
-          map.replace(desc.toUpperCase(), [url]);
-        }
-        continue;
-      }
-
-      if (propName && frame instanceof TextIdentificationFrame) {
-        const text = frame.text;
-        if (text) {
-          if (frameId === "TCON") {
-            // Parse genre references
-            const parsed = parseGenreString(text);
-            if (parsed) {
-              map.replace(propName, [parsed]);
-            }
-          } else {
-            map.replace(propName, [text]);
-          }
-        }
-        continue;
-      }
-
-      if (!propName) {
+      if (!frameIdToProperty.has(frameId) && !["TXXX", "UFID", "COMM", "USLT", "WXXX"].includes(frameId)) {
         map.addUnsupportedData(frameId);
       }
     }
-
     return map;
   }
 
   /**
-   * Replaces the tag's frames with those derived from the given `PropertyMap`.
-   * Unknown properties are written as TXXX frames.
-   *
+   * Update the only existing frame for an edited property when its type can hold the values.
+   * @param frame - The frame that presently stores the property.
+   * @param canonicalId - The standard ID for the key, if one exists.
+   * @param values - New values.
+   * @returns Whether the frame was updated in its original position.
+   */
+  private updatePropertyFrame(frame: Id3v2Frame, canonicalId: string | undefined, values: string[]): boolean {
+    if (frame instanceof UserTextIdentificationFrame) {
+      frame.fieldList = [frame.description, ...values];
+      return true;
+    }
+    const id = frame.header.frameId.toString(StringType.Latin1);
+    if (frame instanceof TextIdentificationFrame && id === canonicalId) {
+      frame.fieldList = values.slice();
+      return true;
+    }
+    if (values.length !== 1) return false;
+    if (frame instanceof CommentsFrame || frame instanceof UnsynchronizedLyricsFrame) {
+      frame.text = values[0];
+      return true;
+    }
+    if (frame instanceof UserUrlLinkFrame || (frame instanceof UrlLinkFrame && id === canonicalId)) {
+      frame.url = values[0];
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Apply properties without replacing compatible or unchanged frames.
    * @param properties - The property map to apply.
-   * @returns A `PropertyMap` containing properties that could not be stored.
+   * @returns A property map containing values that could not be stored.
    */
   override setProperties(properties: PropertyMap): PropertyMap {
-    const unsupported = new PropertyMap();
+    const groups = new Map<string, Array<{ frame: Id3v2Frame; values: string[] }>>();
+    for (const frame of this._frames) {
+      const property = this.frameProperty(frame);
+      if (!property) continue;
+      const [key, values] = property;
+      const group = groups.get(key) ?? [];
+      group.push({ frame, values });
+      groups.set(key, group);
+    }
 
-    // Remove frames for properties we're going to set
-    for (const [key] of properties.entries()) {
-      const frameId = propertyToFrameId.get(key);
-      if (frameId) {
-        this.removeFrames(frameId);
-      } else if (key === "COMMENT") {
-        this.removeFrames("COMM");
-      } else if (key === "LYRICS") {
-        this.removeFrames("USLT");
-      } else if (key === "MUSICBRAINZ_TRACKID") {
-        this.removeFrames("UFID");
+    const equalValues = (a: string[], b: string[]): boolean =>
+      a.length === b.length && a.every((value, i) => value === b[i]);
+
+    for (const [key, group] of groups) {
+      if (!properties.contains(key)) {
+        for (const { frame } of group) this.removeFrame(frame);
       }
     }
 
     for (const [key, values] of properties.entries()) {
-      if (values.length === 0) continue;
-
+      const group = groups.get(key) ?? [];
       const frameId = propertyToFrameId.get(key);
+      // The native frame grouping handles TIPL/TMCL separately.
+      if (frameId !== "TIPL" && frameId !== "TMCL" &&
+        equalValues(group.flatMap(entry => entry.values), values)) continue;
 
-      if (frameId) {
+      if (values.length && group.length === 1 && frameId !== "TIPL" &&
+        this.updatePropertyFrame(group[0].frame, frameId, values)) continue;
+
+      const preferred = values.length ? group.find(entry => equalValues(entry.values, values)) : undefined;
+      for (const entry of group) {
+        if (entry !== preferred) this.removeFrame(entry.frame);
+      }
+      if (preferred || values.length === 0) continue;
+
+      if (frameId?.startsWith("W") && frameId !== "WFED" && values.length === 1) {
+        const frame = new UrlLinkFrame(ByteVector.fromString(frameId, StringType.Latin1));
+        frame.url = values[0];
+        this.addFrame(frame);
+      } else if (frameId && (!frameId.startsWith("W") || frameId === "WFED")) {
         const frame = new TextIdentificationFrame(
           ByteVector.fromString(frameId, StringType.Latin1),
           Id3v2FrameFactory.instance.defaultTextEncoding,
         );
+        frame.fieldList = values.slice();
+        this.addFrame(frame);
+      } else if (key === "COMMENT" && values.length === 1) {
+        const frame = new CommentsFrame(Id3v2FrameFactory.instance.defaultTextEncoding);
         frame.text = values[0];
         this.addFrame(frame);
-        continue;
-      }
-
-      if (key === "COMMENT") {
-        for (const val of values) {
-          const frame = new CommentsFrame(Id3v2FrameFactory.instance.defaultTextEncoding);
-          frame.text = val;
-          this.addFrame(frame);
-        }
-        continue;
-      }
-
-      if (key === "LYRICS") {
+      } else if (key === "LYRICS" && values.length === 1) {
         const frame = new UnsynchronizedLyricsFrame(Id3v2FrameFactory.instance.defaultTextEncoding);
         frame.text = values[0];
         this.addFrame(frame);
-        continue;
-      }
-
-      if (key === "MUSICBRAINZ_TRACKID") {
-        const frame = new UniqueFileIdentifierFrame(
+      } else if (key === "MUSICBRAINZ_TRACKID" && values.length === 1) {
+        this.addFrame(new UniqueFileIdentifierFrame(
           "http://musicbrainz.org",
           ByteVector.fromString(values[0], StringType.Latin1),
-        );
+        ));
+      } else {
+        const frame = new UserTextIdentificationFrame();
+        frame.fieldList = [key, ...values];
         this.addFrame(frame);
-        continue;
       }
-
-      // Try as TXXX
-      const txxx = new UserTextIdentificationFrame();
-      txxx.description = key;
-      txxx.text = values[0];
-      this.addFrame(txxx);
     }
 
-    return unsupported;
+    return new PropertyMap();
   }
 
   /**

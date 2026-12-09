@@ -108,3 +108,18 @@ describe("RIFF Info Tag", () => {
     expect(tag.title).toBe("");
   });
 });
+
+describe("RIFF INFO unsupported fields", () => {
+  it("reports unknown fields by ID and removes only the requested IDs", () => {
+    // C++: TestInfoTag::testUnsupportedProperties in test_info.cpp (upstream 9d09f9b4).
+    const tag = new RiffInfoTag();
+    tag.setFieldText("INAM", "Title");
+    tag.setFieldText("ITRK", "7");
+    const props = tag.properties();
+    expect(props.unsupportedData()).toEqual(["ITRK"]);
+    expect(props.get("TITLE")).toEqual(["Title"]);
+    tag.removeUnsupportedProperties(props.unsupportedData());
+    expect(tag.fieldText("ITRK")).toBe("");
+    expect(tag.fieldText("INAM")).toBe("Title");
+  });
+});

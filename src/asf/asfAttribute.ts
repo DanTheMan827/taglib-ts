@@ -81,6 +81,13 @@ export class AsfAttribute {
     return a;
   }
 
+  /** Create a GUID attribute from its bytes in ASF storage order. */
+  static fromGuid(value: ByteVector): AsfAttribute {
+    const attr = AsfAttribute.fromByteVector(value);
+    attr._type = AsfAttributeType.GuidType;
+    return attr;
+  }
+
   /**
    * Create a BytesType attribute whose payload is the rendered form of `value`.
    * @param value - The picture to embed.
@@ -180,10 +187,16 @@ export class AsfAttribute {
   /**
    * Parse an attribute from an ASF file.
    * @param kind 0 = extended content descriptor, 1 = metadata, 2 = metadata library
-   * @returns the attribute name
+   * The bounded overload also accepts the ASF object boundary.
+   * @returns the attribute name, or null when it cannot fit within the supplied object.
    */
-  async parse(file: File, kind = 0): Promise<string> {
+  async parse(file: File, kind?: number): Promise<string>;
+  async parse(file: File, kind: number, endOffset: number): Promise<string | null>;
+  async parse(file: File, kind = 0, endOffset?: number): Promise<string | null> {
+    if (endOffset !== undefined && endOffset - await file.tell() < (kind === 0 ? 6 : 12)) return null;
+
     let size: number;
+    let dataType: number;
     let nameLength: number;
     let name: string;
 
@@ -192,8 +205,9 @@ export class AsfAttribute {
     if (kind === 0) {
       // Extended content descriptor
       nameLength = (await readWORD(file)).value;
+      if (endOffset !== undefined && nameLength + 4 > endOffset - await file.tell()) return null;
       name = await readString(file, nameLength);
-      this._type = (await readWORD(file)).value as AsfAttributeType;
+      dataType = (await readWORD(file)).value;
       size = (await readWORD(file)).value;
     } else {
       // Metadata or metadata library
@@ -203,12 +217,22 @@ export class AsfAttribute {
       }
       this._stream = (await readWORD(file)).value;
       nameLength = (await readWORD(file)).value;
-      this._type = (await readWORD(file)).value as AsfAttributeType;
+      dataType = (await readWORD(file)).value;
       size = (await readDWORD(file)).value;
+      if (endOffset !== undefined && nameLength > endOffset - await file.tell()) return null;
       name = await readString(file, nameLength);
     }
 
-    switch (this._type) {
+    if (endOffset !== undefined) {
+      let readSize = size;
+      if (dataType === AsfAttributeType.WordType) readSize = 2;
+      else if (dataType === AsfAttributeType.BoolType) readSize = kind === 0 ? 4 : 2;
+      else if (dataType === AsfAttributeType.DWordType) readSize = 4;
+      else if (dataType === AsfAttributeType.QWordType) readSize = 8;
+      if (Math.max(size, readSize) > endOffset - await file.tell()) return null;
+    }
+
+    switch (dataType) {
       case AsfAttributeType.WordType:
         this._numericValue = BigInt((await readWORD(file)).value);
         break;
@@ -237,9 +261,15 @@ export class AsfAttribute {
       case AsfAttributeType.GuidType:
         this._byteVectorValue = await file.readBlock(size);
         break;
-    }
 
-    if (this._type === AsfAttributeType.BytesType && name === "WM/Picture") {
+      default:
+        // Leave the stream at the next attribute, within the checked object boundary.
+        await file.seek(await file.tell() + size);
+        return "";
+    }
+    this._type = dataType;
+
+    if (dataType === AsfAttributeType.BytesType && name === "WM/Picture") {
       this._pictureValue = AsfPicture.create();
       this._pictureValue.parse(this._byteVectorValue);
       if (this._pictureValue.isValid) {

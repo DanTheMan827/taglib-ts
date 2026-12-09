@@ -47,10 +47,11 @@ export class DsdiffProperties extends AudioProperties {
     this._sampleCount = sampleCount;
     this._bitrate = bitrate;
 
-    this._lengthInMs =
-      sampleRate > 0
-        ? Math.round((Number(sampleCount) * 1000.0) / sampleRate)
-        : 0;
+    this._lengthInMs = 0;
+    if (sampleRate > 0 && sampleCount > 0n) {
+      const milliseconds = Number(sampleCount) * 1000 / sampleRate + 0.5;
+      if (milliseconds < 0x7fffffff) this._lengthInMs = Math.trunc(milliseconds);
+    }
   }
 
   // ---------------------------------------------------------------------------

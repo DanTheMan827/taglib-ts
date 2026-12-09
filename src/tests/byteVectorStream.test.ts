@@ -81,3 +81,12 @@ describe("ByteVectorStream", () => {
     expect((await stream.readBlock(1)).equals(ByteVector.fromString("b", StringType.Latin1))).toBe(true);
   });
 });
+
+it("leaves the byte stream unchanged when replacing beyond the end", async () => {
+  // C++: ByteVectorStream::insert rejects invalid ranges (upstream 1819fda4).
+  const stream = new ByteVectorStream(ByteVector.fromString("sample"));
+  await stream.seek(2);
+  await stream.insert(ByteVector.fromString("x"), 4, 3);
+  expect(stream.data().toString()).toBe("sample");
+  expect(await stream.tell()).toBe(2);
+});

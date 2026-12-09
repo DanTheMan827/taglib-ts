@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ModTag } from "../mod/modTag.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
@@ -152,6 +153,20 @@ describe("XM", () => {
     expect(t!.year).toBe(0);
     expect(t!.track).toBe(0);
     expect((t as ModTag).trackerName).toBe("");
+  });
+
+  it("keeps sample payloads intact while saving subsequent instrument metadata", async () => {
+    // TypeScript-only test
+    const stream = openTestStream("test.xm");
+    const file = await XmFile.open(stream);
+    expect(file.isValid).toBe(true);
+    file.tag()!.title = "Instrument offset check";
+    file.tag()!.comment = "One instrument\nThe next instrument";
+    (file.tag() as ModTag).trackerName = "TagLib";
+    expect(await file.save()).toBe(true);
+    // Native TagLib 860406eb, with the same fixture and corresponding edits.
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("bd0d36af4eda4790848d5ea205367a20949d9efe6e7c743fc573722f874bc721");
   });
 
   it("should write tags (short comment)", async () => {

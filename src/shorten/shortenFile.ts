@@ -117,7 +117,7 @@ class VariableLengthInput {
     while (true) {
       this.bitsAvailable--;
       if (this.bitBuffer & (1 << this.bitsAvailable)) break;
-      result++;
+      result = (result + 1) >>> 0;
       if (this.bitsAvailable === 0 && !await this.refillBitBuffer()) {
         return { value: 0, ok: false };
       }
@@ -126,13 +126,13 @@ class VariableLengthInput {
     let remaining = k;
     while (remaining !== 0) {
       if (this.bitsAvailable >= remaining) {
-        result = ((result << remaining) >>> 0) |
-          ((this.bitBuffer >>> (this.bitsAvailable - remaining)) & MASK_TABLE[remaining]);
+        result = ((result << remaining) |
+          ((this.bitBuffer >>> (this.bitsAvailable - remaining)) & MASK_TABLE[remaining])) >>> 0;
         this.bitsAvailable -= remaining;
         remaining = 0;
       } else {
-        result = ((result << this.bitsAvailable) >>> 0) |
-          (this.bitBuffer & MASK_TABLE[this.bitsAvailable]);
+        result = ((result << this.bitsAvailable) |
+          (this.bitBuffer & MASK_TABLE[this.bitsAvailable])) >>> 0;
         remaining -= this.bitsAvailable;
         if (!await this.refillBitBuffer()) {
           return { value: 0, ok: false };
@@ -140,7 +140,7 @@ class VariableLengthInput {
       }
     }
 
-    return { value: result, ok: true };
+    return { value: result | 0, ok: true };
   }
 
   /**
@@ -465,17 +465,21 @@ export class ShortenFile extends File {
 
     let sawCommon = false;
 
-    while (offset + 8 <= header.length) {
+    while (offset < header.length) {
+      if (header.length - offset < 8) { this._valid = false; return; }
+
       const ckId = header.toUInt(offset, true);
       offset += 4;
-      let ckSize = header.toUInt(offset, true); // big-endian
+      const ckSize = header.toUInt(offset, true);
       offset += 4;
 
-      // AIFF chunks must have even length
-      ckSize += (ckSize & 1);
+      // AIFF chunk lengths exclude their padding byte.
+      const paddedSize = ckSize + (ckSize % 2);
+      if (paddedSize > header.length - offset) { this._valid = false; return; }
+      const chunkEnd = offset + paddedSize;
 
       if (ckId === 0x434f4d4d) { // "COMM"
-        if (ckSize < 18) { this._valid = false; return; }
+        if (paddedSize < 18) { this._valid = false; return; }
 
         // Skip channels from COMM, use Shorten's
         offset += 2;
@@ -504,9 +508,8 @@ export class ShortenFile extends File {
         }
 
         sawCommon = true;
-      } else {
-        offset += ckSize;
       }
+      offset = chunkEnd;
     }
 
     if (!sawCommon) { this._valid = false; return; }

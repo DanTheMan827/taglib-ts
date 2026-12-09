@@ -81,20 +81,31 @@ export class WavProperties extends AudioProperties {
       this._sampleFrames = totalSamples;
     } else if (this._channels > 0 && this._bitsPerSample > 0) {
       const bytesPerFrame = this._channels * Math.trunc((this._bitsPerSample + 7) / 8);
-      this._sampleFrames = bytesPerFrame > 0 ? Math.trunc(streamLength / bytesPerFrame) : 0;
+      this._sampleFrames = bytesPerFrame > 0
+        ? Math.min(Math.max(0, Math.trunc(streamLength / bytesPerFrame)), 0xffffffff)
+        : 0;
     }
 
     // Compute duration and bitrate using exact floating-point arithmetic (matches C++).
     if (this._sampleFrames > 0 && this._sampleRate > 0) {
       const preciseLength = (this._sampleFrames * 1000.0) / this._sampleRate;
-      this._lengthInMilliseconds = Math.trunc(preciseLength + 0.5);
-      this._bitrate = streamLength > 0
-        ? Math.trunc((streamLength * 8.0) / preciseLength + 0.5)
-        : 0;
+      if (preciseLength > 0 && preciseLength + 0.5 <= 0x7fffffff) {
+        this._lengthInMilliseconds = Math.trunc(preciseLength + 0.5);
+        const bitrate = (streamLength * 8.0) / preciseLength;
+        if (bitrate >= 0 && bitrate + 0.5 <= 0x7fffffff) {
+          this._bitrate = Math.trunc(bitrate + 0.5);
+        }
+      }
     } else if (this._avgBytesPerSec > 0) {
-      // Fallback: use declared average byte rate.
-      this._lengthInMilliseconds = Math.trunc((streamLength * 1000.0) / this._avgBytesPerSec + 0.5);
-      this._bitrate = Math.trunc((this._avgBytesPerSec * 8.0) / 1000.0 + 0.5);
+      // Fallback: use declared average byte rate, bounding each field separately.
+      const length = (streamLength * 1000.0) / this._avgBytesPerSec;
+      if (length >= 0 && length + 0.5 <= 0x7fffffff) {
+        this._lengthInMilliseconds = Math.trunc(length + 0.5);
+      }
+      const bitrate = (this._avgBytesPerSec * 8.0) / 1000.0;
+      if (bitrate + 0.5 <= 0x7fffffff) {
+        this._bitrate = Math.trunc(bitrate + 0.5);
+      }
     }
   }
 

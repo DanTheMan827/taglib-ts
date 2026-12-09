@@ -1,5 +1,6 @@
 /** @packageDocumentation ID3v2 synchronized lyrics frame (SYLT). Stores timestamped lyrics or text. */
 import { ByteVector, StringType } from "../../../byteVector.js";
+import { textEncodingFromByte, timestampFormatFromByte } from "../../../toolkit/fileEnums.js";
 import {
   Id3v2Frame,
   Id3v2FrameHeader,
@@ -195,10 +196,13 @@ export class SynchronizedLyricsFrame extends Id3v2Frame {
   protected parseFields(data: ByteVector, _version: number): void {
     if (data.length < 6) return;
 
-    this._encoding = data.get(0) as StringType;
+    this._encoding = textEncodingFromByte(data.get(0));
     this._language = data.mid(1, 3);
-    this._timestampFormat = data.get(4);
-    this._textType = data.get(5) as SynchedTextType;
+    this._timestampFormat = timestampFormatFromByte(data.get(4));
+    const textType = data.get(5);
+    this._textType = textType <= SynchedTextType.ImageUrls
+      ? textType as SynchedTextType
+      : SynchedTextType.Other;
 
     const ntSize = nullTerminatorSize(this._encoding);
     let offset = 6;

@@ -7,6 +7,9 @@ import { XiphComment } from "../xiphComment.js";
 import { OggFile } from "../oggFile.js";
 import { VorbisProperties } from "./vorbisProperties.js";
 
+/** The Vorbis identification header marks the audio stream in a multiplex. */
+const VORBIS_IDENTIFICATION_HEADER = ByteVector.fromString("\x01vorbis", StringType.Latin1);
+
 /** The 7-byte Vorbis comment packet header prefix: 0x03 + "vorbis". */
 const VORBIS_COMMENT_HEADER = ByteVector.fromString(
   "\x03vorbis",
@@ -97,7 +100,9 @@ export class OggVorbisFile extends OggFile {
    * @param readStyle - Level of detail for audio property parsing.
    */
   private async read(readProperties: boolean, readStyle: ReadStyle): Promise<void> {
-    // Parse comment header (packet 1)
+    await this.selectStream(VORBIS_IDENTIFICATION_HEADER);
+
+    // Parse comment header (packet 1 of the Vorbis stream)
     const commentPacket = await this.packet(1);
     if (
       commentPacket.length > 7 &&

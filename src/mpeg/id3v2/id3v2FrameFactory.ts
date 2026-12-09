@@ -19,9 +19,12 @@ import { SynchronizedLyricsFrame } from "./frames/synchronizedLyricsFrame.js";
 import { OwnershipFrame } from "./frames/ownershipFrame.js";
 import { PodcastFrame } from "./frames/podcastFrame.js";
 import { UnknownFrame } from "./frames/unknownFrame.js";
+import { genre as id3v1Genre } from "../id3v1/id3v1Genres.js";
 
 /** Mapping from ID3v2.2 three-character frame IDs to their ID3v2.4 four-character equivalents. */
 // ID3v2.2 (3-char) → ID3v2.4 (4-char) frame ID conversion table
+const MAX_EMBEDDED_FRAME_DEPTH = 64;
+
 const frameConversion2to4 = new Map<string, string>([
   ["BUF", "RBUF"],
   ["CNT", "PCNT"],
@@ -103,6 +106,35 @@ const frameConversion3to4 = new Map<string, string>([
   ["TYER", "TDRC"],
   ["IPLS", "TIPL"],
 ]);
+
+/**
+ * Normalize legacy TCON codes in a single pass over each field.
+ * @param frame - The parsed ID3v2 genre frame.
+ */
+function updateGenre(frame: TextIdentificationFrame): void {
+  const fields: string[] = [];
+  for (const source of frame.fieldList) {
+    const maxCodes = Math.min(50_000, Math.max(1024, Math.floor(source.length / 32)));
+    let offset = 0;
+    for (let count = 0; count < maxCodes && source[offset] === "("; ++count) {
+      const end = source.indexOf(")", offset + 1);
+      if (end < 0) break;
+      const code = source.slice(offset + 1, end);
+      offset = end + 1;
+      const number = /^[+-]?\d+$/.test(code.trim()) ? Number(code) : -1;
+      if (number >= 0 && number <= 255) {
+        const name = id3v1Genre(number);
+        if (name.length !== source.length - offset || !source.startsWith(name, offset)) {
+          fields.push(code);
+        }
+      } else if (code === "RX" || code === "CR") {
+        fields.push(code);
+      }
+    }
+    if (offset < source.length) fields.push(source.slice(offset));
+  }
+  frame.fieldList = fields;
+}
 
 /**
  * Factory that creates appropriate ID3v2 frame types from raw data.
@@ -193,6 +225,15 @@ export class Id3v2FrameFactory {
     tagHeader: Id3v2Header,
     offset: number = 0,
   ): { frame: Id3v2Frame | null; size: number } {
+    return this.createFrameAtDepth(data, tagHeader, offset, 0);
+  }
+
+  private createFrameAtDepth(
+    data: ByteVector,
+    tagHeader: Id3v2Header,
+    offset: number,
+    depth: number,
+  ): { frame: Id3v2Frame | null; size: number } {
     const version = tagHeader.majorVersion;
     const headerSize = version < 3 ? 6 : 10;
 
@@ -216,9 +257,15 @@ export class Id3v2FrameFactory {
       const converted = Id3v2FrameFactory.convertFrameId(frameHeader.frameId);
       frameHeader.frameId = converted;
     } else if (version === 3) {
-      const converted = Id3v2FrameFactory.convertFrameIdV3(frameHeader.frameId);
-      frameHeader.frameId = converted;
+      // iTunes stores v2.2 names in a v2.3 header, padded with NUL or a space.
+      const pad = frameHeader.frameId.get(3);
+      frameHeader.frameId = pad === 0 || pad === 0x20
+        ? Id3v2FrameFactory.convertFrameId(frameHeader.frameId.mid(0, 3))
+        : Id3v2FrameFactory.convertFrameIdV3(frameHeader.frameId);
     }
+
+    const id = frameHeader.frameId.toString(StringType.Latin1);
+    if (!/^[A-Z0-9]{3,4}$/.test(id)) return { frame: null, size: 0 };
 
     const totalFrameSize = headerSize + frameHeader.frameSize;
 
@@ -233,7 +280,7 @@ export class Id3v2FrameFactory {
     let frame: Id3v2Frame | null = null;
 
     try {
-      frame = this._createFrameForId(frameId, frameData, frameHeader, version, tagHeader);
+      frame = this._createFrameForId(frameId, frameData, frameHeader, version, tagHeader, depth);
     } catch {
       frame = UnknownFrame.fromData(frameData, frameHeader, version);
     }
@@ -248,7 +295,8 @@ export class Id3v2FrameFactory {
    * @param frameData - The raw bytes covering the complete frame (header + payload).
    * @param frameHeader - The already-parsed frame header.
    * @param version - The ID3v2 major version the data was encoded with.
-   * @param _tagHeader - The enclosing tag header (reserved for future use).
+   * @param tagHeader - The enclosing tag header.
+   * @param depth - Embedded frame depth for this parsing path.
    * @returns The instantiated frame object.
    */
   private _createFrameForId(
@@ -256,7 +304,8 @@ export class Id3v2FrameFactory {
     frameData: ByteVector,
     frameHeader: Id3v2FrameHeader,
     version: number,
-    _tagHeader: Id3v2Header,
+    tagHeader: Id3v2Header,
+    depth: number,
   ): Id3v2Frame {
     // Apple/non-standard text frames that should be treated as text
     const appleTextFrames = ["WFED", "MVNM", "MVIN", "GRP1"];
@@ -264,7 +313,9 @@ export class Id3v2FrameFactory {
     // Text identification frames (T*** except TXXX), plus Apple text frames
     if ((frameId.startsWith("T") && frameId !== "TXXX") ||
       appleTextFrames.includes(frameId)) {
-      return TextIdentificationFrame.fromData(frameData, frameHeader, version);
+      const frame = TextIdentificationFrame.fromData(frameData, frameHeader, version);
+      if (frameId === "TCON") updateGenre(frame);
+      return frame;
     }
 
     // User text identification frame
@@ -337,16 +388,15 @@ export class Id3v2FrameFactory {
       return OwnershipFrame.fromData(frameData, frameHeader, version);
     }
 
-    // Chapter frame — pass this factory's createFrame as the sub-frame parser
-    // so embedded TIT2 / other sub-frames inside CHAP are fully parsed.
-    if (frameId === "CHAP") {
-      return ChapterFrame.fromData(frameData, frameHeader, version,
-        (data, v) => this.createFrame(data, { majorVersion: v } as unknown as Id3v2Header, 0).frame ?? undefined);
-    }
-
-    // Table of contents frame
-    if (frameId === "CTOC") {
-      return TableOfContentsFrame.fromData(frameData, frameHeader, version);
+    // CHAP and CTOC share the same depth budget, including when they nest in each other.
+    if (frameId === "CHAP" || frameId === "CTOC") {
+      const parseEmbedded = (bytes: ByteVector): Id3v2Frame | undefined => {
+        if (depth >= MAX_EMBEDDED_FRAME_DEPTH) return undefined;
+        return this.createFrameAtDepth(bytes, tagHeader, 0, depth + 1).frame ?? undefined;
+      };
+      return frameId === "CHAP"
+        ? ChapterFrame.fromData(frameData, frameHeader, version, parseEmbedded)
+        : TableOfContentsFrame.fromData(frameData, frameHeader, version, parseEmbedded);
     }
 
     // Podcast frame

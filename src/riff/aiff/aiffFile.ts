@@ -3,6 +3,7 @@
 import { ByteVector } from "../../byteVector.js";
 import { RiffFile } from "../riffFile.js";
 import { AiffProperties } from "./aiffProperties.js";
+import { AiffNativeTag } from "./aiffNativeTag.js";
 import { Id3v2Tag } from "../../mpeg/id3v2/id3v2Tag.js";
 import type { Tag } from "../../tag.js";
 import type { ReadStyle } from "../../toolkit/types.js";
@@ -23,6 +24,11 @@ export class AiffFile extends RiffFile {
   private _id3v2Tag: Id3v2Tag | null = null;
   /** Whether an ID3v2 chunk was found on disk during parsing. */
   private _hasId3v2Tag: boolean = false;
+  /** Native AIFF text chunks, kept separate from ID3v2. */
+  private _nativeTag = new AiffNativeTag();
+  /** Whether at least one native text chunk was present on disk. */
+  private _hasNativeTag = false;
+
 
   /**
    * Private constructor — use {@link AiffFile.open} to create instances.
@@ -86,6 +92,12 @@ export class AiffFile extends RiffFile {
     return this._hasId3v2Tag;
   }
 
+  /** Historic AIFF NAME, AUTH, copyright and ANNO text fields. */
+  get nativeTag(): AiffNativeTag { return this._nativeTag; }
+
+  /** Whether the file on disk contains native text chunks. */
+  get hasNativeTag(): boolean { return this._hasNativeTag; }
+
   /**
    * Writes all pending tag changes back to the underlying stream.
    * Matches C++ behavior: always removes all existing ID3 chunks first,
@@ -105,6 +117,15 @@ export class AiffFile extends RiffFile {
       await this.setChunkData("ID3 ", rendered);
     }
 
+    this._hasNativeTag = false;
+    for (const [id, payload] of this._nativeTag.render()) {
+      if (payload.isEmpty) await this.removeAllChunks(id);
+      else {
+        await this.setChunkData(id, payload);
+        this._hasNativeTag = true;
+      }
+    }
+
     return true;
   }
 
@@ -120,6 +141,7 @@ export class AiffFile extends RiffFile {
   private async read(readProperties: boolean, readStyle?: ReadStyle): Promise<void> {
     let commData: ByteVector | null = null;
     let streamLength = 0;
+    const native = new Map<string, ByteVector>();
 
     for (let i = 0; i < this.chunkCount; i++) {
       const name = this.chunkName(i);
@@ -134,8 +156,12 @@ export class AiffFile extends RiffFile {
           this.chunkOffset(i),
         );
         this._hasId3v2Tag = true;
+      } else if (AiffNativeTag.isNativeField(name) && !native.has(name)) {
+        native.set(name, await this.chunkData(i));
       }
     }
+    this._hasNativeTag = native.size > 0;
+    this._nativeTag = new AiffNativeTag(native);
 
     // Ensure default tag exists
     if (!this._id3v2Tag) {

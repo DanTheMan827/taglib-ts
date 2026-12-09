@@ -1,3 +1,5 @@
+import { ByteVector } from "../byteVector.js";
+import { FlacPicture } from "../flac/flacPicture.js";
 import { describe, expect, it } from "vitest";
 import { XiphComment } from "../ogg/xiphComment.js";
 
@@ -133,4 +135,16 @@ describe("XiphComment", () => {
     expect(props.get("TITLE")).toEqual(["Test Title"]);
     expect(props.get("ARTIST")).toEqual(["Test Artist"]);
   });
+});
+
+it("reads a line-wrapped METADATA_BLOCK_PICTURE", () => {
+  // C++: test_xiphcomment.cpp, line-wrapped picture block (upstream 629b707f).
+  const picture = new FlacPicture();
+  picture.mimeType = "image/png";
+  picture.data = new ByteVector(Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10));
+  const encoded = picture.render().toBase64().toString().replace(/(.{12})/g, "$1\r\n");
+  const tag = new XiphComment();
+  tag.addField("METADATA_BLOCK_PICTURE", encoded);
+  expect(tag.pictureList()).toHaveLength(1);
+  expect(tag.pictureList()[0].data.equals(picture.data)).toBe(true);
 });

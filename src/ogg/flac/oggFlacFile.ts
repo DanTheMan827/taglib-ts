@@ -7,6 +7,10 @@ import { XiphComment } from "../xiphComment.js";
 import { OggFile } from "../oggFile.js";
 import { FlacProperties } from "../../flac/flacProperties.js";
 
+const MAX_OGG_FLAC_METADATA_BLOCK_COUNT = 1024;
+// FLAC uses a 24-bit metadata length; the first packet has mapping and block headers.
+const MAX_OGG_FLAC_METADATA_PACKET_SIZE = (1 << 24) + 17;
+
 /** The 5-byte OGG FLAC identification header prefix: 0x7F + "FLAC". */
 const OGG_FLAC_PREFIX = ByteVector.fromString("\x7FFLAC", StringType.Latin1);
 /** The 4-byte FLAC stream marker "fLaC" embedded after the OGG FLAC prefix in packet 0. */
@@ -33,6 +37,8 @@ export class OggFlacFile extends OggFile {
   private _tag: XiphComment;
   /** Parsed FLAC audio properties from the STREAMINFO block, or `null` if not yet read. */
   private _properties: FlacProperties | null = null;
+  /** Whether sequential packet assembly has passed the final metadata block. */
+  private _metadataEnded = false;
 
   /**
    * Number of header packets in an OGG FLAC stream (identification + Vorbis comment).
@@ -116,12 +122,36 @@ export class OggFlacFile extends OggFile {
   // ---------------------------------------------------------------------------
 
   /**
+   * Bound metadata until its last-block marker, independently of the mapping's advisory count.
+   * @param index - Index of the packet being assembled in stream order.
+   * @param identification - Completed identification packet, when available.
+   * @param previousPacket - Completed packet immediately before this one.
+   * @returns The metadata limit, or the base policy after metadata has ended.
+   */
+  protected override maxPacketAssemblySize(
+    index: number, identification?: ByteVector, previousPacket?: ByteVector,
+  ): number {
+    if (index === 0) {
+      this._metadataEnded = false;
+    } else {
+      const flagOffset = index === 1 ? 13 : 0;
+      if (previousPacket && previousPacket.length > flagOffset && (previousPacket.get(flagOffset) & 0x80) !== 0) {
+        this._metadataEnded = true;
+      }
+    }
+    return this._metadataEnded
+      ? super.maxPacketAssemblySize(index, identification, previousPacket)
+      : MAX_OGG_FLAC_METADATA_PACKET_SIZE;
+  }
+
+  /**
    * Reads tags and (optionally) audio properties from the stream.
    * @param readProperties - Whether to parse audio properties.
    * @param readStyle - Level of detail for audio property parsing.
    */
   private async read(readProperties: boolean, readStyle: ReadStyle): Promise<void> {
     const headerPacket = await this.packet(0);
+    if (!this.isValid) return;
 
     // Minimum: 5 (prefix) + 2 (versions) + 2 (numHeaders) + 4 (fLaC) + 4 (block header) = 17
     if (headerPacket.length < 17) {
@@ -133,10 +163,6 @@ export class OggFlacFile extends OggFile {
       this._valid = false;
       return;
     }
-
-    // Bytes 5–6: major/minor version
-    // Bytes 7–8: number of header packets (2 bytes BE)
-    const numHeaderPackets = headerPacket.toUShort(7, true);
 
     // Bytes 9–12: "fLaC"
     if (!headerPacket.containsAt(FLAC_STREAMINFO_MAGIC, 9)) {
@@ -156,20 +182,25 @@ export class OggFlacFile extends OggFile {
       );
     }
 
-    // Search subsequent packets for the Vorbis comment block (type 4)
-    for (let i = 1; i <= numHeaderPackets; i++) {
-      const pkt = await this.packet(i);
-      if (pkt.length < 4) {
-        continue;
+    // STREAMINFO counts as the first metadata block. Check the cap before each lookup.
+    let lastBlock = (headerPacket.get(13) & 0x80) !== 0;
+    for (let i = 1; !lastBlock; i++) {
+      if (i >= MAX_OGG_FLAC_METADATA_BLOCK_COUNT) {
+        this._valid = false;
+        return;
       }
 
-      // Metadata block header: type in lower 7 bits of first byte
+      const pkt = await this.packet(i);
+      if (pkt.length < 4) {
+        this._valid = false;
+        return;
+      }
+      if (pkt.get(0) === 0xff && pkt.get(1) === 0xf8) break;
+
       const blockType = pkt.get(0) & 0x7f;
+      lastBlock = (pkt.get(0) & 0x80) !== 0;
       if (blockType === 4) {
-        // Vorbis comment block
-        // Skip 4-byte metadata block header (type + 3 byte length)
         this._tag = XiphComment.readFrom(pkt, 4);
-        break;
       }
     }
   }

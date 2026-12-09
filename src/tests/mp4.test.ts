@@ -1,10 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { ByteVector } from "../byteVector.js";
+import { Mp4Atoms } from "../mp4/mp4Atoms.js";
+import { renderAtom, updateParentSizes } from "../mp4/mp4AtomHelpers.js";
+import { describe, expect, it, vi } from "vitest";
+import { Mp4CoverArtFormat, Mp4Item } from "../mp4/mp4Tag.js";
 import { Mp4File } from "../mp4/mp4File.js";
+import { Mp4Codec } from "../mp4/mp4Properties.js";
 import type { Mp4Chapter } from "../mp4/mp4Chapter.js";
 import { Mp4ChapterHolder, chaptersEqual } from "../mp4/mp4Chapter.js";
 import type { IOStream } from "../toolkit/ioStream.js";
 import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { ReadStyle } from "../toolkit/types.js";
+import { PropertyMap } from "../toolkit/propertyMap.js";
 import { openTestStream, readTestData } from "./testHelper.js";
 
 /** Casts `null` to `IOStream` for use in mock holders that never touch the stream. */
@@ -39,6 +46,53 @@ async function openMutableMp4File(filename: string): Promise<{ file: Mp4File; st
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("round-trips a large Apple Music catalog ID as a signed 64-bit item", async () => {
+    // C++: test_mp4.cpp – TestMP4::testMiscItems
+    const { file, stream } = await openMutableMp4File("no-tags.m4a");
+    file.tag()!.setItem("cnID", Mp4Item.fromLongLong(9876543210n));
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("303bbe63b5beef1eeef51ff028fe355b66ad6b7b0f341a2564e9468b03142455");
+    const reopened = await Mp4File.open(stream);
+    expect(reopened.tag()!.item("cnID")!.toLongLong()).toBe(9876543210n);
+  });
+
+  it("finds the movie after an opaque stem atom with a 64-bit size", async () => {
+    // TypeScript-only test; native TagLib 834bf062 read the same values.
+    const data = readTestData("no-tags.m4a");
+    const movieOffset = 1497; // Existing media data precedes the movie.
+    expect(new TextDecoder().decode(data.subarray(movieOffset + 4, movieOffset + 8))).toBe("moov");
+    const stem = Uint8Array.from([0, 0, 0, 1, 0x73, 0x74, 0x65, 0x6d, 0, 0, 0, 0, 0, 0, 0, 16]);
+    const withStem = new Uint8Array(data.length + stem.length);
+    withStem.set(data.subarray(0, movieOffset));
+    withStem.set(stem, movieOffset);
+    withStem.set(data.subarray(movieOffset), movieOffset + stem.length);
+    const file = await Mp4File.open(new ByteVectorStream(withStem));
+    expect(file.isValid).toBe(true);
+    const props = file.audioProperties();
+    expect(props?.lengthInMilliseconds).toBe(3708);
+    expect(props?.bitrate).toBe(3);
+    expect(props?.sampleRate).toBe(44100);
+    expect(props?.channels).toBe(2);
+  });
+
+  it.each([
+    ["ac3.m4a", Mp4Codec.AC3, "ac-3", 1000, 48000, 16, 131],
+    ["eac3.m4a", Mp4Codec.EAC3, "ec-3", 1000, 48000, 16, 128],
+    ["flac.m4a", Mp4Codec.FLAC, "fLaC", 1000, 48000, 16, 108],
+    ["flac96.m4a", Mp4Codec.FLAC, "fLaC", 1000, 96000, 24, 847],
+    ["opus.m4a", Mp4Codec.Opus, "Opus", 1007, 48000, 16, 122],
+  ] as const)("reads native codec properties for %s", async (fixture, codec, codecId, duration, sampleRate, bits, bitrate) => {
+    // C++: test_mp4.cpp – TestMP4::testPropertiesAC3, testPropertiesEAC3, testPropertiesFLAC,
+    // testPropertiesFLACHighResolution, and testPropertiesOpus.
+    const file = await openMp4File(fixture);
+    expect(file.isValid).toBe(true);
+    expect(file.audioProperties()).toMatchObject({
+      codec, codecId, lengthInMilliseconds: duration, channels: 2, sampleRate,
+      bitsPerSample: bits, bitrate, isEncrypted: false,
+    });
+  });
+
   it("should read has-tags file", async () => {
     // C++: test_mp4.cpp – TestMP4::testHasTag
     const f = await openMp4File("has-tags.m4a");
@@ -84,6 +138,25 @@ describe("MP4", () => {
     if (props) {
       expect(props.codec).toBeDefined();
     }
+  });
+
+  it.each([
+    { unknown: false, format: Mp4CoverArtFormat.PNG, digest: "b69f758601ea681b335ffd4538939fb60fdbaa3b9b7df90cb9196fd5deb6c7a6" },
+    { unknown: true, format: Mp4CoverArtFormat.Unknown, digest: "5a70dd70cfddb16dec3faabc073c2ff215edbb9c035a192670969cd6fbd0c2ea" },
+  ])("retains artwork when its flags are wrong (unknown format: $unknown)", async ({ unknown, format, digest }) => {
+    // TypeScript-only test; native a100d0b2 read the same two inputs.
+    const data = new Uint8Array(readTestData("has-tags.m4a"));
+    expect(new TextDecoder().decode(data.subarray(3064, 3068))).toBe("covr");
+    expect(new TextDecoder().decode(data.subarray(3072, 3076))).toBe("data");
+    new DataView(data.buffer).setUint32(3076, 1); // UTF-8 flag instead of image format.
+    if (unknown) data.set(new TextEncoder().encode("not PNG!"), 3084);
+    const file = await Mp4File.open(new ByteVectorStream(data));
+    expect(file.isValid).toBe(true);
+    const arts = file.tag()!.item("covr")!.toCoverArtList();
+    expect(arts).toHaveLength(2);
+    expect(arts[0].format).toBe(format);
+    expect(arts[0].data.length).toBe(79);
+    expect(createHash("sha256").update(arts[0].data.data).digest("hex")).toBe(digest);
   });
 
   it("should read covr-junk file", async () => {
@@ -574,6 +647,54 @@ describe("MP4", () => {
     expect(await countMdat()).toBe(baseCount);
   });
 
+  it.each([
+    [false, "e0c1f7a42bfc6bcc669b80b2a2385fab7d046fef5214c99a039a223ca2e7cf97", "7e12f722d98eb3447f81954c21b2fed9e7449d0c83134ee711adc15deb398fa6"],
+    [true, "ef4ae604c2a33002c1e5b754613d276fe6c4fccce280f0302789f84802ae1e43", "940a11f8ec27f44c6558df3a6a9c0a0b1ae7253ad039bb03bed2d88fc86b6a3b"],
+  ] as const)("preserves a shared QuickTime tref on add and remove (before media: %s)", async (beforeMedia, added, removed) => {
+    // C++: test_mp4.cpp – TestMP4::testQTChapterListSharedTref
+    const stream = openMutableMp4Stream("no-tags.m4a");
+    const moov = (await Mp4Atoms.create(stream)).find("moov")!;
+    const trak = moov.find("trak")!;
+    const where = beforeMedia ? trak.find("mdia")!.offset : trak.offset + trak.length;
+    const timecode = renderAtom("tref", renderAtom("tmcd", ByteVector.fromUInt(3)));
+    await stream.insert(timecode, where);
+    await updateParentSizes(stream, [moov, trak], timecode.length);
+
+    const refs = async (): Promise<string[][]> => {
+      const track = (await Mp4Atoms.create(stream)).find("moov", "trak")!;
+      const result = [];
+      for (const tref of track.findAll("tref")) {
+        const types = [];
+        for (let offset = tref.offset + tref.headerSize; offset + 8 <= tref.offset + tref.length;) {
+          await stream.seek(offset);
+          const header = await stream.readBlock(8);
+          const length = header.toUInt();
+          expect(length).toBeGreaterThanOrEqual(8);
+          types.push(new TextDecoder().decode(header.data.subarray(4)));
+          offset += length;
+        }
+        result.push(types);
+      }
+      return result;
+    };
+
+    expect(await refs()).toEqual([["tmcd"]]);
+    const file = await Mp4File.open(stream);
+    const chapters = [{ title: "Chapter 1", startTime: 0 }, { title: "Chapter 2", startTime: 10000 }];
+    file.setQtChapters(chapters);
+    expect(await file.save()).toBe(true);
+    expect(await refs()).toEqual([["tmcd", "chap"]]);
+    expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(added);
+
+    const reopened = await Mp4File.open(stream);
+    expect(await reopened.qtChapters()).toEqual(chapters);
+    reopened.setQtChapters([]);
+    expect(await reopened.save()).toBe(true);
+    expect(await refs()).toEqual([["tmcd"]]);
+    expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(removed);
+    expect(await (await Mp4File.open(stream)).qtChapters()).toEqual([]);
+  });
+
   it("testQTChapterListSharedMdatPreservesAudio", async () => {
     // C++: test_mp4.cpp – TestMP4::testQTChapterListSharedMdatPreservesAudio
     const stream = openMutableMp4Stream("no-tags.m4a");
@@ -951,5 +1072,87 @@ describe("MP4", () => {
       await holder.saveIfModified(NULL_STREAM);
       expect(holder.writeCount).toBe(3);
     }
+  });
+});
+
+describe("MP4 rating property", () => {
+  it("stores RATING in the rate atom and reads it after save", async () => {
+    // C++: test_mp4.cpp property map rating assertions (upstream 9174df7b).
+    const { file, stream } = await openMutableMp4File("no-tags.m4a");
+    const map = new PropertyMap();
+    map.replace("RATING", ["80"]);
+    expect(file.setProperties(map).size).toBe(0);
+    expect(file.tag()!.item("rate")?.toStringList()).toEqual(["80"]);
+    expect(file.properties().get("RATING")).toEqual(["80"]);
+    expect(await file.save()).toBe(true);
+    await stream.seek(0);
+    const reopened = await Mp4File.open(stream);
+    expect(reopened.tag()!.item("rate")?.toStringList()).toEqual(["80"]);
+    expect(reopened.properties().get("RATING")).toEqual(["80"]);
+  });
+});
+
+describe("Lazy MP4 chapter atom reuse", () => {
+  it("uses the opening tree until a save may have moved Nero chapters", async () => {
+    // C++: TestMP4::testReadingChaptersAfterSave in test_mp4.cpp (upstream 96970251).
+    const stream = openMutableMp4Stream("has-tags.m4a");
+    const nero = [{ title: "Nero 1", startTime: 0 }, { title: "Nero 2", startTime: 10000 }];
+    const qt = [{ title: "QT 1", startTime: 0 }, { title: "QT 2", startTime: 20000 }];
+    const initial = await Mp4File.open(stream);
+    initial.setNeroChapters(nero);
+    expect(await initial.save()).toBe(true);
+
+    const readOnly = await Mp4File.open(stream);
+    const parse = vi.spyOn(Mp4Atoms, "create");
+    try {
+      expect(await readOnly.neroChapters()).toEqual(nero);
+      await readOnly.qtChapters();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+
+    const modified = await Mp4File.open(stream);
+    modified.setQtChapters(qt);
+    expect(await modified.save()).toBe(true);
+    expect(await modified.neroChapters()).toEqual(nero);
+    expect(await modified.qtChapters()).toEqual(qt);
+  });
+});
+
+describe("QuickTime placeholder chapter edits", () => {
+  it.each([1000, 0])("covers the initial %i ms with the correct edit list", async startTime => {
+    // C++: TestMP4::testQTChapterListNonZeroFirstChapterEditList (upstream bdfeb82c).
+    const { file, stream } = await openMutableMp4File("no-tags.m4a");
+    const chapters = [{ title: "One", startTime }, { title: "Two", startTime: 2000 }];
+    file.setQtChapters(chapters);
+    expect(await file.save()).toBe(true);
+    const atoms = await Mp4Atoms.create(stream);
+    const mvhd = atoms.find("moov", "mvhd")!;
+    const bytes = stream.data();
+    const movieScale = bytes.toUInt(mvhd.offset + 20);
+    const movieDuration = bytes.toUInt(mvhd.offset + 24);
+    const chapterTrack = atoms.find("moov")!.findAll("trak").find(track =>
+      bytes.mid(track.find("mdia", "hdlr")!.offset + 16, 4).toString() === "text",
+    )!;
+    const mdhd = chapterTrack.find("mdia", "mdhd")!;
+    const mediaScale = bytes.toUInt(mdhd.offset + 20);
+    const edts = chapterTrack.find("edts")!;
+    const entryCount = edts.offset + 20; // edts and elst headers, then version/flags
+    expect(bytes.toUInt(edts.offset + 12)).toBe(0x656c7374); // elst
+    expect(movieScale).toBeGreaterThan(0);
+    expect(mediaScale).toBeGreaterThan(0);
+    if (startTime) {
+      expect(bytes.toUInt(entryCount)).toBe(2);
+      expect(bytes.toUInt(entryCount + 4)).toBe(movieScale);
+      expect(bytes.toInt(entryCount + 8)).toBe(-1);
+      expect(bytes.toUInt(entryCount + 16)).toBe(movieDuration - movieScale);
+      expect(bytes.toUInt(entryCount + 20)).toBe(mediaScale);
+    } else {
+      expect(bytes.toUInt(entryCount)).toBe(1);
+      expect(bytes.toUInt(entryCount + 4)).toBe(movieDuration);
+      expect(bytes.toInt(entryCount + 8)).toBe(0);
+    }
+    expect(await (await Mp4File.open(stream)).qtChapters()).toEqual(chapters);
   });
 });

@@ -233,19 +233,13 @@ export class ByteVector {
     patternOffset: number = 0,
     patternLength?: number,
   ): boolean {
-    if (pattern._data.length === 0 || this._data.length === 0) {
-      return false;
-    }
-    const pLen =
-      patternLength !== undefined
-        ? Math.min(patternLength, pattern._data.length - patternOffset)
-        : pattern._data.length - patternOffset;
-    if (pLen <= 0) {
-      return false;
-    }
-    if (offset + pLen > this._data.length) {
-      return false;
-    }
+    const end = Math.min(patternLength ?? pattern._data.length, pattern._data.length);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > this._data.length ||
+      !Number.isSafeInteger(patternOffset) || patternOffset < 0 || patternOffset >= end ||
+      !Number.isSafeInteger(end)) return false;
+
+    const pLen = end - patternOffset;
+    if (pLen > this._data.length - offset) return false;
     for (let i = 0; i < pLen; i++) {
       if (this._data[offset + i] !== pattern._data[patternOffset + i]) {
         return false;
@@ -265,7 +259,8 @@ export class ByteVector {
     if (pattern._data.length === 0 || this._data.length === 0) {
       return false;
     }
-    return this.containsAt(pattern, this._data.length - pattern._data.length);
+    return pattern._data.length <= this._data.length &&
+      this.containsAt(pattern, this._data.length - pattern._data.length);
   }
 
   /**
@@ -434,7 +429,8 @@ export class ByteVector {
    * are zero). This matches the C++ TagLib behaviour for partial reads.
    */
   private readUnsigned(offset: number, maxBytes: number, msbFirst: boolean): number {
-    const available = Math.max(0, Math.min(maxBytes, this._data.length - offset));
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= this._data.length) return 0;
+    const available = Math.min(maxBytes, this._data.length - offset);
     if (available <= 0) return 0;
 
     let value = 0;
@@ -454,7 +450,8 @@ export class ByteVector {
    * Same as readUnsigned but returns a BigInt, supporting up to 8 bytes.
    */
   private readUnsignedBig(offset: number, maxBytes: number, msbFirst: boolean): bigint {
-    const available = Math.max(0, Math.min(maxBytes, this._data.length - offset));
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= this._data.length) return 0n;
+    const available = Math.min(maxBytes, this._data.length - offset);
     if (available <= 0) return 0n;
 
     let value = 0n;
@@ -970,6 +967,9 @@ const BASE64_DECODE_TABLE: Int8Array = (() => {
  * to be a multiple of 4 and all characters to be valid base64 characters.
  */
 function base64Decode(data: Uint8Array): Uint8Array | null {
+  const isWhitespace = (byte: number) =>
+    byte === 0x20 || byte === 0x09 || byte === 0x0d || byte === 0x0a;
+  if (data.some(isWhitespace)) data = data.filter(byte => !isWhitespace(byte));
   const len = data.length;
   if (len === 0) return new Uint8Array(0);
   if (len % 4 !== 0) return null;

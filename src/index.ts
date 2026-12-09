@@ -15,6 +15,7 @@ export type { Tags, TagsToWrite, AudioPropertiesInfo, AudioInput } from "./simpl
 // Toolkit
 export { IOStream } from "./toolkit/ioStream.js";
 export { ByteVectorStream } from "./toolkit/byteVectorStream.js";
+export { DeferredWriteStream } from "./toolkit/deferredWriteStream.js";
 export { ChunkedByteVectorStream } from "./toolkit/chunkedByteVectorStream.js";
 export { BlobStream } from "./toolkit/blobStream.js";
 export { PropertyMap } from "./toolkit/propertyMap.js";
@@ -49,6 +50,7 @@ export { FlacPicture } from "./flac/flacPicture.js";
 
 // RIFF
 export { RiffInfoTag } from "./riff/infoTag.js";
+export * as Charset from "./toolkit/charset.js";
 
 // MPEG
 export { MpegFile, MpegTagTypes } from "./mpeg/mpegFile.js";
@@ -85,6 +87,7 @@ export { OggPageHeader } from "./ogg/oggPageHeader.js";
 export { WavFile, WavTagTypes } from "./riff/wav/wavFile.js";
 export { WavProperties } from "./riff/wav/wavProperties.js";
 export { AiffFile } from "./riff/aiff/aiffFile.js";
+export { AiffNativeTag } from "./riff/aiff/aiffNativeTag.js";
 export { AiffProperties } from "./riff/aiff/aiffProperties.js";
 
 // MPC
@@ -142,7 +145,7 @@ export { AsfAttribute, AsfAttributeType } from "./asf/asfAttribute.js";
 export { AsfPicture, AsfPictureType } from "./asf/asfPicture.js";
 
 // Matroska (MKV/MKA/WebM)
-export { MatroskaFile, MatroskaWriteStyle } from "./matroska/matroskaFile.js";
+export { MatroskaFile, MatroskaWriteStyle, type MatroskaOpenOptions } from "./matroska/matroskaFile.js";
 export { MatroskaTag, TargetTypeValue as MatroskaTargetTypeValue } from "./matroska/matroskaTag.js";
 export type { SimpleTag as MatroskaSimpleTag, AttachedFile as MatroskaAttachedFile } from "./matroska/matroskaTag.js";
 export { MatroskaProperties } from "./matroska/matroskaProperties.js";

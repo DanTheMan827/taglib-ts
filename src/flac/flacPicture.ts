@@ -1,5 +1,6 @@
 /** @packageDocumentation FLAC picture metadata block — parsing and rendering. */
 import { ByteVector, StringType } from "../byteVector.js";
+import { pictureTypeFromUInt } from "../toolkit/fileEnums.js";
 
 /**
  * FLAC picture type codes (matching FLAC__STREAM_METADATA_PICTURE_TYPE_*).
@@ -60,6 +61,12 @@ export enum FlacPictureType {
  *   dataLength(4) + data
  */
 export class FlacPicture {
+  /** Whether a decoded metadata block passed all field bounds. */
+  private _valid = true;
+
+  /** Returns whether the picture contains a complete parsed block. */
+  get isValid(): boolean { return this._valid; }
+
   /** Picture type code as defined by the ID3v2 APIC frame (e.g. 3 = cover art). */
   pictureType: FlacPictureType = FlacPictureType.other;
   /** MIME type string (e.g. `"image/jpeg"`). */
@@ -84,31 +91,24 @@ export class FlacPicture {
    */
   static parse(data: ByteVector): FlacPicture {
     const pic = new FlacPicture();
+    pic._valid = false;
+    if (data.length < 32) return pic;
+
     let pos = 0;
-
-    if (data.length < 32) {
-      return pic;
-    }
-
-    pic.pictureType = data.toUInt(pos, true);
+    pic.pictureType = pictureTypeFromUInt(data.toUInt(pos, true)) as FlacPictureType;
     pos += 4;
-
     const mimeLen = data.toUInt(pos, true);
     pos += 4;
-    if (mimeLen > 0 && pos + mimeLen <= data.length) {
-      pic.mimeType = data.mid(pos, mimeLen).toString(StringType.UTF8);
-    }
+    if (mimeLen > data.length - pos - 24) return pic;
+    pic.mimeType = data.mid(pos, mimeLen).toString(StringType.UTF8);
     pos += mimeLen;
 
-    if (pos + 4 > data.length) return pic;
     const descLen = data.toUInt(pos, true);
     pos += 4;
-    if (descLen > 0 && pos + descLen <= data.length) {
-      pic.description = data.mid(pos, descLen).toString(StringType.UTF8);
-    }
+    if (descLen > data.length - pos - 20) return pic;
+    pic.description = data.mid(pos, descLen).toString(StringType.UTF8);
     pos += descLen;
 
-    if (pos + 20 > data.length) return pic;
     pic.width = data.toUInt(pos, true);
     pos += 4;
     pic.height = data.toUInt(pos, true);
@@ -120,9 +120,9 @@ export class FlacPicture {
 
     const dataLen = data.toUInt(pos, true);
     pos += 4;
-    if (dataLen > 0 && pos + dataLen <= data.length) {
-      pic.data = data.mid(pos, dataLen);
-    }
+    if (dataLen > data.length - pos) return pic;
+    pic.data = data.mid(pos, dataLen);
+    pic._valid = true;
 
     return pic;
   }

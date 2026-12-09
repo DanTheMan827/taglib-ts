@@ -5,6 +5,9 @@ import { File } from "../file.js";
 import type { offset_t } from "../toolkit/types.js";
 import type { IOStream } from "../toolkit/ioStream.js";
 
+const MAX_RIFF_CHUNK_COUNT = 50_000;
+const LONG_FORM_SIZE_SENTINEL = 0xffffffff;
+
 /**
  * Returns `true` if every byte in the four-character chunk name is a printable
  * ASCII character (>= 0x20), matching C++ `RIFF::File::isValidChunkName()`.
@@ -28,6 +31,8 @@ interface ChunkInfo {
   size: number;
   /** Number of pad bytes appended after the data to align to an even boundary (0 or 1). */
   padding: number;
+  /** Audio extent was shortened to fit the physical file. */
+  clamped?: boolean;
 }
 
 /**
@@ -46,6 +51,9 @@ export abstract class RiffFile extends File {
   private _chunks: ChunkInfo[] = [];
   /** Format identifier read from bytes 8–11 of the file header (e.g. `"WAVE"`, `"AIFF"`). */
   private _format: string = "";
+  protected _isLongForm = false;
+  private _ds64Offset: number | null = null;
+  private _dataSize64 = 0n;
 
   /**
    * Protected constructor — subclasses call this to set up the stream and endianness.
@@ -93,7 +101,12 @@ export abstract class RiffFile extends File {
    * @returns Chunk data size in bytes.
    */
   chunkDataSize(index: number): number {
-    return this._chunks[index].size;
+    return Math.min(Math.max(0, this.chunkDataSize64(index)), LONG_FORM_SIZE_SENTINEL);
+  }
+
+  /** Returns a chunk's full data size in bytes, including RF64/BW64 audio larger than 4 GiB. */
+  chunkDataSize64(index: number): number {
+    return this._chunks[index]?.size ?? 0;
   }
 
   /**
@@ -103,7 +116,7 @@ export abstract class RiffFile extends File {
    */
   async chunkData(index: number): Promise<ByteVector> {
     await this.seek(this._chunks[index].offset);
-    return await this.readBlock(this._chunks[index].size);
+    return await this.readBlock(this.chunkDataSize(index));
   }
 
   /**
@@ -135,42 +148,41 @@ export abstract class RiffFile extends File {
   async setChunkData(name: string, data: ByteVector, overwrite: boolean = true): Promise<void> {
     if (this.readOnly) return;
 
-    if (overwrite) {
-      for (let i = 0; i < this._chunks.length; i++) {
-        if (this._chunks[i].name === name) {
-          const oldTotalSize = this._chunks[i].size + this._chunks[i].padding;
-          const newPadding = data.length % 2 !== 0 ? 1 : 0;
+    const index = overwrite ? this._chunks.findIndex(chunk => chunk.name === name) : -1;
+    if (index >= 0) await this.setChunkDataAt(index, data);
+    else await this.appendChunk(name, data);
+  }
 
-          // Build the replacement: chunkId + size + data [+ pad]
-          const header = ByteVector.fromString(
-            name.padEnd(4, " ").substring(0, 4),
-            StringType.Latin1,
-          );
-          header.append(ByteVector.fromUInt(data.length, this._bigEndian));
-          header.append(data);
-          if (newPadding) header.append(0);
+  /**
+   * Replace a specific chunk without moving it relative to other chunks.
+   * @param index - Index of the chunk to replace.
+   * @param data - New chunk payload.
+   */
+  protected async setChunkDataAt(index: number, data: ByteVector): Promise<void> {
+    const chunk = this._chunks[index];
+    if (!chunk || this.readOnly) return;
+    const padding = data.length % 2;
+    const header = ByteVector.fromString(chunk.name.padEnd(4, " ").substring(0, 4), StringType.Latin1);
+    header.append(ByteVector.fromUInt(data.length, this._bigEndian));
+    header.append(data);
+    if (padding) header.append(0);
+    const oldSize = chunk.size + chunk.padding;
+    await this.insert(header, chunk.offset - 8, 8 + oldSize);
+    const delta = data.length + padding - oldSize;
+    chunk.size = data.length;
+    chunk.padding = padding;
+    chunk.clamped = false;
+    for (let i = index + 1; i < this._chunks.length; ++i) this._chunks[i].offset += delta;
+    await this.updateFileSize();
+  }
 
-          // The chunk header (8 bytes) sits right before the offset
-          const chunkHeaderOffset = this._chunks[i].offset - 8;
-          await this.insert(header, chunkHeaderOffset, 8 + oldTotalSize);
-
-          // Update stored info
-          const sizeDelta = (data.length + newPadding) - oldTotalSize;
-          this._chunks[i].size = data.length;
-          this._chunks[i].padding = newPadding;
-
-          // Shift subsequent chunk offsets
-          for (let j = i + 1; j < this._chunks.length; j++) {
-            this._chunks[j].offset += sizeDelta;
-          }
-
-          // Update outer RIFF/FORM size
-          await this.updateFileSize();
-          return;
-        }
-      }
-    }
-
+  /**
+   * Append a new chunk even when another chunk has the same name.
+   * @param name - Four-character chunk identifier.
+   * @param data - Raw payload.
+   */
+  protected async appendChunk(name: string, data: ByteVector): Promise<void> {
+    if (this.readOnly) return;
     // Append new chunk at end of file
     const padding = data.length % 2 !== 0 ? 1 : 0;
     const header = ByteVector.fromString(
@@ -181,9 +193,25 @@ export abstract class RiffFile extends File {
     header.append(data);
     if (padding) header.append(0);
 
-    const endOffset = await this.fileLength();
-    await this.seek(endOffset);
-    await this.writeBlock(header);
+    const last = this._chunks[this._chunks.length - 1];
+    if (!last) return;
+    if (last.clamped && !this._isLongForm) {
+      await this.seek(last.offset - 4);
+      await this.writeBlock(ByteVector.fromUInt(last.size, this._bigEndian));
+      last.clamped = false;
+    }
+
+    let endOffset = last.offset + last.size + last.padding;
+    if (endOffset % 2 !== 0) {
+      if (last.padding) {
+        await this.removeBlock(--endOffset, 1);
+        last.padding = 0;
+      } else {
+        await this.insert(ByteVector.fromSize(1, 0), endOffset++, 0);
+        last.padding = 1;
+      }
+    }
+    await this.insert(header, endOffset, 0);
 
     this._chunks.push({
       name,
@@ -202,23 +230,24 @@ export abstract class RiffFile extends File {
   async removeChunk(name: string): Promise<void> {
     if (this.readOnly) return;
 
-    for (let i = 0; i < this._chunks.length; i++) {
-      if (this._chunks[i].name === name) {
-        const totalRemove = 8 + this._chunks[i].size + this._chunks[i].padding;
-        const chunkHeaderOffset = this._chunks[i].offset - 8;
+    const index = this._chunks.findIndex(chunk => chunk.name === name);
+    if (index >= 0) await this.removeChunkAt(index);
+  }
 
-        await this.removeBlock(chunkHeaderOffset, totalRemove);
-
-        // Shift subsequent chunk offsets
-        for (let j = i + 1; j < this._chunks.length; j++) {
-          this._chunks[j].offset -= totalRemove;
-        }
-
-        this._chunks.splice(i, 1);
-        await this.updateFileSize();
-        return;
-      }
+  /**
+   * Remove one chunk at a known index and shift all following offsets.
+   * @param index - The zero-based index in the chunk list.
+   */
+  protected async removeChunkAt(index: number): Promise<void> {
+    const chunk = this._chunks[index];
+    if (!chunk || this.readOnly) return;
+    const totalRemove = 8 + chunk.size + chunk.padding;
+    await this.removeBlock(chunk.offset - 8, totalRemove);
+    for (let j = index + 1; j < this._chunks.length; j++) {
+      this._chunks[j].offset -= totalRemove;
     }
+    this._chunks.splice(index, 1);
+    await this.updateFileSize();
   }
 
   /**
@@ -265,7 +294,8 @@ export abstract class RiffFile extends File {
     }
 
     const fileId = header.mid(0, 4).toString(StringType.Latin1);
-    if (fileId !== "RIFF" && fileId !== "FORM") {
+    this._isLongForm = !this._bigEndian && (fileId === "RF64" || fileId === "BW64");
+    if (fileId !== "RIFF" && fileId !== "FORM" && !this._isLongForm) {
       this._valid = false;
       return;
     }
@@ -275,8 +305,18 @@ export abstract class RiffFile extends File {
     // Walk chunks
     let pos: offset_t = 12;
     const fileLen = await this.fileLength();
+    if (!Number.isSafeInteger(fileLen) || fileLen < 0) {
+      this._valid = false;
+      return;
+    }
 
-    while (pos + 8 <= fileLen) {
+    // Check remaining space without adding a header width to the file offset.
+    while (pos >= 0 && pos <= fileLen && fileLen - pos >= 8) {
+      if (this._chunks.length >= MAX_RIFF_CHUNK_COUNT) {
+        this._valid = false;
+        return;
+      }
+
       await this.seek(pos);
       const chunkHeader = await this.readBlock(8);
       if (chunkHeader.length < 8) break;
@@ -286,23 +326,40 @@ export abstract class RiffFile extends File {
       // Reject chunks whose 4-byte ID contains non-printable characters (< 0x20).
       if (!isValidChunkName(chunkName)) break;
 
-      let chunkSize = chunkHeader.toUInt(4, this._bigEndian);
-
-      // Clamp oversized chunks to available bytes rather than rejecting outright.
-      // Some encoders write a correct data chunk but with a slightly too-large
-      // declared size. Lenient parsers (ffmpeg, QuickTime) handle this by clamping.
-      if (pos + 8 + chunkSize > fileLen) {
-        chunkSize = fileLen - pos - 8;
+      const declaredSize = chunkHeader.toUInt(4, this._bigEndian);
+      const available = fileLen - pos - 8;
+      const dataOffset = pos + 8;
+      if (this._isLongForm && this._chunks.length === 0 && chunkName === "ds64" && declaredSize >= 28) {
+        const ds64 = await this.readBlock(28);
+        if (ds64.length === 28) {
+          this._ds64Offset = dataOffset;
+          this._dataSize64 = ds64.toULongLong(8, false);
+        }
       }
 
-      const dataOffset = pos + 8;
-      const padding = chunkSize % 2 !== 0 ? 1 : 0;
+      // Clamp the decoded payload to the available bytes, before converting a long size to Number.
+      const usesLongSize = this._isLongForm && chunkName === "data"
+        && declaredSize === LONG_FORM_SIZE_SENTINEL && this._dataSize64 > 0n;
+      const clamped = !usesLongSize && declaredSize > available;
+      if (clamped && chunkName !== (this._bigEndian ? "SSND" : "data")) break;
+      const chunkSize = usesLongSize
+        ? (this._dataSize64 > BigInt(available) ? available : Number(this._dataSize64))
+        : Math.min(declaredSize, available);
+      const end = dataOffset + chunkSize;
+      let padding = 0;
+      if (end % 2 !== 0 && end < fileLen) {
+        await this.seek(end);
+        const byte = await this.readBlock(1);
+        if (byte.length === 1 && (byte.get(0) === 0 ||
+          isValidChunkName((await this.readBlock(4)).toString(StringType.Latin1)))) padding = 1;
+      }
 
       this._chunks.push({
         name: chunkName,
         offset: dataOffset,
         size: chunkSize,
         padding,
+        clamped,
       });
 
       pos = dataOffset + chunkSize + padding;
@@ -313,7 +370,23 @@ export abstract class RiffFile extends File {
    * Rewrites the 4-byte file-size field at byte offset 4 to reflect the current file length.
    */
   private async updateFileSize(): Promise<void> {
-    const size = (await this.fileLength()) - 8;
+    if (this._isLongForm) {
+      const first = this._chunks[0];
+      const last = this._chunks[this._chunks.length - 1];
+      if (!first || !last) return;
+      const size = last.offset + last.size + last.padding - first.offset + 12;
+      await this.seek(4);
+      await this.writeBlock(ByteVector.fromUInt(LONG_FORM_SIZE_SENTINEL, false));
+      if (this._ds64Offset !== null) {
+        await this.seek(this._ds64Offset);
+        await this.writeBlock(ByteVector.fromULongLong(BigInt(size), false));
+      }
+      return;
+    }
+
+    const last = this._chunks[this._chunks.length - 1];
+    if (!last) return;
+    const size = last.offset + last.size + last.padding - 8;
     await this.seek(4);
     await this.writeBlock(ByteVector.fromUInt(size, this._bigEndian));
   }

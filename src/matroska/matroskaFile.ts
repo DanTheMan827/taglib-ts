@@ -26,6 +26,7 @@ import {
   renderEbmlElement,
   renderUintElement,
   type EbmlElement,
+  type EbmlReadBudget,
 } from "./ebml/ebmlElement.js";
 
 /**
@@ -93,6 +94,16 @@ function generateAttachmentUid(): number {
   return hi * 0x100000000 + lo || 1;
 }
 
+/** Attachment loading configuration for Matroska inputs. */
+export interface MatroskaOpenOptions {
+  /**
+   * Defer binary attachment reads. Enabled by default on synchronous positioned
+   * streams. For async-only streams, opt in and call loadAttachments() before
+   * reading the data or querying attachment values through complexProperties().
+   */
+  deferAttachments?: boolean;
+}
+
 /**
  * An implementation of TagLib::File for Matroska containers
  * (MKV, MKA, WebM).
@@ -100,6 +111,7 @@ function generateAttachmentUid(): number {
 export class MatroskaFile extends File {
   /** The Matroska tag for this file, or `null` if not yet parsed. */
   private _tag: MatroskaTag | null = null;
+  private _segmentTitle = "";
   /** Audio properties for this file, or `null` if not yet parsed. */
   private _properties: MatroskaProperties | null = null;
   /** Read style used during parsing, retained for lazy property construction. */
@@ -146,8 +158,11 @@ export class MatroskaFile extends File {
    * Private constructor — use {@link MatroskaFile.open} instead.
    * @param stream - The underlying I/O stream.
    * @param readStyle - Detail level for audio property parsing.
+   * @param _deferAttachments - Whether to defer attachment payload reads.
    */
-  private constructor(stream: IOStream, readStyle: ReadStyle = ReadStyle.Average) {
+  private constructor(
+    stream: IOStream, readStyle: ReadStyle, private readonly _deferAttachments: boolean,
+  ) {
     super(stream);
     this._readStyle = readStyle;
   }
@@ -157,14 +172,17 @@ export class MatroskaFile extends File {
    * @param stream - The I/O stream to read from.
    * @param readProperties - Whether to parse audio properties.
    * @param readStyle - Detail level for audio property parsing.
+   * @param options - Configure how attachment data is loaded.
    * @returns A fully initialized {@link MatroskaFile} instance.
    */
   static async open(
     stream: IOStream,
     readProperties: boolean = true,
     readStyle: ReadStyle = ReadStyle.Average,
+    options: MatroskaOpenOptions = {},
   ): Promise<MatroskaFile> {
-    const f = new MatroskaFile(stream, readStyle);
+    const defer = options.deferAttachments ?? (stream.readBlockAtSync !== undefined);
+    const f = new MatroskaFile(stream, readStyle, defer);
     if (f.isOpen) {
       await f.read(readProperties, readStyle);
     }
@@ -174,6 +192,11 @@ export class MatroskaFile extends File {
   /** Returns the Matroska tag, or `null` if not present. */
   tag(): MatroskaTag | null {
     return this._tag;
+  }
+
+  /** Read deferred attachment payloads, preserving the stream position. */
+  async loadAttachments(): Promise<void> {
+    await this._tag?.loadAttachments();
   }
 
   /**
@@ -205,17 +228,23 @@ export class MatroskaFile extends File {
 
     if (!this._tag) this._tag = new MatroskaTag();
 
+    try {
+      await this.loadAttachments();
+    } catch {
+      // Do not write a file whose existing payloads could not be fully read.
+      return false;
+    }
     const newTagsData = this._tag.renderTags();
     const newAttachmentsData = this._tag.renderAttachments();
     const newChaptersData = this._chapters?.renderChapters() ?? null;
 
     switch (writeStyle) {
       case MatroskaWriteStyle.DoNotShrink:
-        return this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, true);
+        return await this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, true);
       case MatroskaWriteStyle.AvoidInsert:
-        return this.saveAvoidInsert(newTagsData, newAttachmentsData, newChaptersData);
+        return await this.saveAvoidInsert(newTagsData, newAttachmentsData, newChaptersData);
       default: // Compact
-        return this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, false);
+        return await this.saveCompactOrDoNotShrink(newTagsData, newAttachmentsData, newChaptersData, false);
     }
   }
 
@@ -344,10 +373,7 @@ export class MatroskaFile extends File {
       appendCursor += data.length;
     }
 
-    // ---- Phase 3: update segment size ----
-    await this.refreshSegmentSize();
-
-    // ---- Phase 4: rewrite SeekHead ----
+    // ---- Phase 3: rewrite SeekHead ----
     const finalEntries = new Map<number, number>(); // id → relOffset
     for (const [eid, origRelOffset] of origSeekEntries) {
       if (removedIds.has(eid)) continue;
@@ -365,7 +391,8 @@ export class MatroskaFile extends File {
     }
     await this.writeSeekHeadFromMap(finalEntries);
 
-    // ---- Phase 5: update in-memory element descriptors ----
+    // ---- Phase 4: finalize the segment and its in-memory descriptors ----
+    await this.refreshSegmentSize();
     await this.refreshAllElementDescriptors();
 
     return true;
@@ -396,6 +423,7 @@ export class MatroskaFile extends File {
     if (this._attachmentsEl) existingEls.push({ el: this._attachmentsEl, data: newAttachmentsData, id: EbmlId.Attachments, allocatedSize: this._attachmentsAllocatedSize });
     if (this._chaptersEl) existingEls.push({ el: this._chaptersEl, data: newChaptersData, id: EbmlId.Chapters, allocatedSize: this._chaptersAllocatedSize });
 
+    const relocated: Array<{ data: ByteVector; id: number }> = [];
     for (const { el, data, id, allocatedSize } of existingEls) {
       const fileLength = await this._stream.length();
       // An element is "at end" when its allocated space reaches EOF.
@@ -408,7 +436,6 @@ export class MatroskaFile extends File {
         await this.removeSeekHeadEntry(id);
         if (isAtEnd) {
           await this._stream.truncate(el.offset);
-          await this.refreshSegmentSize();
         } else {
           await this._stream.seek(el.offset, Position.Beginning);
           await this._stream.writeBlock(this.renderTaglibCompatVoidElement(oldTotalSize));
@@ -428,7 +455,6 @@ export class MatroskaFile extends File {
           if (this._segmentDataOffset >= 0) {
             await this.updateSeekHeadEntry(id, el.offset - this._segmentDataOffset);
           }
-          await this.refreshSegmentSize();
         } else {
           // Non-trailing or exact fit: write + void-pad remaining space
           await this._stream.seek(el.offset, Position.Beginning);
@@ -450,12 +476,11 @@ export class MatroskaFile extends File {
         if (this._segmentDataOffset >= 0) {
           await this.updateSeekHeadEntry(id, el.offset - this._segmentDataOffset);
         }
-        await this.refreshSegmentSize();
       } else {
         // Non-trailing element grows: void old slot, append new at end
         await this._stream.seek(el.offset, Position.Beginning);
         await this._stream.writeBlock(this.renderTaglibCompatVoidElement(oldTotalSize));
-        await this.appendAtEndOfSegment(data, id);
+        relocated.push({ data, id });
       }
     }
 
@@ -471,6 +496,12 @@ export class MatroskaFile extends File {
       await this.appendAtEndOfSegment(newTagsData, EbmlId.Tags);
     }
 
+    // Append moved elements after new elements; append records each final seek offset.
+    for (const { data, id } of relocated) {
+      await this.appendAtEndOfSegment(data, id);
+    }
+
+    await this.refreshSegmentSize();
     // Update in-memory element descriptors for next save
     await this.refreshAllElementDescriptors();
 
@@ -534,17 +565,10 @@ export class MatroskaFile extends File {
     const seekDataOffset = this._seekHeadEl.offset + this._seekHeadEl.headSize;
     const children = await readChildElements(this._stream, seekDataOffset, this._seekHeadEl.dataSize);
 
-    for (const child of children) {
+    for (const child of children ?? []) {
       if (child.id === EbmlId.Seek) {
-        const seekChildren = await readChildElements(
-          this._stream, child.offset + child.headSize, child.dataSize,
-        );
-        let seekId = 0, seekPos = 0;
-        for (const sc of seekChildren) {
-          if (sc.id === EbmlId.SeekID) seekId = await readUintValue(this._stream, sc);
-          if (sc.id === EbmlId.SeekPosition) seekPos = await readUintValue(this._stream, sc);
-        }
-        if (seekId) result.set(seekId, seekPos);
+        const entry = await this.readSeekFields(child);
+        if (entry) result.set(entry.id, entry.position);
       }
     }
     return result;
@@ -556,13 +580,15 @@ export class MatroskaFile extends File {
    * SeekHead as padding buffer.  If the new SeekHead would exceed the available
    * space, the write is silently skipped.
    * @param entries - Map of element IDs to their segment-relative offsets.
+   * @param preserveOrder - Keep existing entries in order when updating in place.
    */
-  private async writeSeekHeadFromMap(entries: Map<number, number>): Promise<void> {
+  private async writeSeekHeadFromMap(entries: Map<number, number>, preserveOrder = false): Promise<void> {
     if (!this._seekHeadEl) return;
 
-    const sortedEntries = [...entries.entries()].sort((a, b) => a[1] - b[1]);
+    const orderedEntries = [...entries.entries()];
+    if (!preserveOrder) orderedEntries.sort((a, b) => a[1] - b[1]);
 
-    const seekElements = sortedEntries.map(([id, pos]) => renderEbmlElement(
+    const seekElements = orderedEntries.map(([id, pos]) => renderEbmlElement(
       EbmlId.Seek,
       combineByteVectors([
         renderEbmlElement(EbmlId.SeekID, encodeId(id)),
@@ -652,54 +678,37 @@ export class MatroskaFile extends File {
       entries.delete(elementId);
     }
 
-    await this.writeSeekHeadFromMap(entries);
+    await this.writeSeekHeadFromMap(entries, true);
   }
 
-  /**
-   * Re-compute the segment size from the current file length and write the
-   * segment size VINT if the length of the encoded VINT has not changed.
-   */
+  /** Update the segment size after its content and relative seek positions are finalized. */
   private async refreshSegmentSize(): Promise<void> {
     if (this._segmentSizeVintOffset < 0 || this._segmentSizeVintLength <= 0
         || this._segmentDataOffset < 0) {
       return;
     }
-    const fileLength = await this._stream.length();
-    const newSegDataSize = fileLength - this._segmentDataOffset;
-    const newVint = encodeVint(newSegDataSize, this._segmentSizeVintLength);
-    if (newVint.length === this._segmentSizeVintLength) {
+    const newSegDataSize = await this._stream.length() - this._segmentDataOffset;
+    let newVint = encodeVint(newSegDataSize, this._segmentSizeVintLength);
+    if (newVint.length > this._segmentSizeVintLength) newVint = encodeVint(newSegDataSize, 8);
+    const growth = newVint.length - this._segmentSizeVintLength;
+    if (growth === 0) {
       await this._stream.seek(this._segmentSizeVintOffset, Position.Beginning);
       await this._stream.writeBlock(newVint);
+    } else {
+      // A wider header shifts the entire payload; segment-relative offsets stay unchanged.
+      await this._stream.insert(newVint, this._segmentSizeVintOffset, this._segmentSizeVintLength);
+      this._segmentSizeVintLength = newVint.length;
+      this._segmentDataOffset += growth;
+      for (const element of [this._seekHeadEl, this._voidAfterSeekHeadEl, this._tagsEl,
+        this._attachmentsEl, this._chaptersEl]) {
+        if (element) element.offset += growth;
+      }
     }
   }
 
-  /**
-   * Append data at the end of the segment.
-   * Updates the segment size VINT to the exact new size (matching C++ TagLib's
-   * Segment::render() which uses renderVINT(newDataSize, sizeLength)).
-   * Also updates the SeekHead to include the new element's position.
-   */
+  /** Append an element and record its segment-relative seek position. */
   private async appendAtEndOfSegment(data: ByteVector, elementId?: number): Promise<void> {
-    // Determine the absolute offset where the new element will be placed
-    await this._stream.seek(0, Position.End);
-    const newElementAbsoluteOffset = await this._stream.tell();
-
-    // Update the segment size VINT with the exact new segment data size
-    const canUpdateSegmentSize = this._segmentSizeVintOffset >= 0
-      && this._segmentSizeVintLength > 0
-      && this._segmentDataOffset >= 0;
-    if (canUpdateSegmentSize) {
-      const oldSegmentDataSize = newElementAbsoluteOffset - this._segmentDataOffset;
-      const newSegmentDataSize = oldSegmentDataSize + data.length;
-      const newSizeVint = encodeVint(newSegmentDataSize, this._segmentSizeVintLength);
-      // Only write the size VINT if it fits in the original allocated space.
-      // If the new size requires more bytes, skip the update to avoid overwriting
-      // the first byte(s) of segment content.
-      if (newSizeVint.length === this._segmentSizeVintLength) {
-        await this._stream.seek(this._segmentSizeVintOffset, Position.Beginning);
-        await this._stream.writeBlock(newSizeVint);
-      }
-    }
+    const newElementAbsoluteOffset = await this._stream.length();
 
     // Update the SeekHead to point to the new element
     if (elementId !== undefined && this._seekHeadEl && this._segmentDataOffset >= 0) {
@@ -868,7 +877,7 @@ export class MatroskaFile extends File {
     await this._stream.seek(0, Position.Beginning);
 
     // Read EBML header element
-    const header = await readElement(this._stream);
+    const header = await readElement(this._stream, fileLength);
     if (!header || header.id !== EbmlId.EBMLHeader) {
       this._valid = false;
       return;
@@ -883,6 +892,10 @@ export class MatroskaFile extends File {
         header.offset + header.headSize,
         header.dataSize,
       );
+      if (!headerChildren) {
+        this._valid = false;
+        return;
+      }
       for (const child of headerChildren) {
         switch (child.id) {
           case EbmlId.DocType:
@@ -899,7 +912,9 @@ export class MatroskaFile extends File {
     await this._stream.seek(header.offset + header.headSize + header.dataSize, Position.Beginning);
 
     // Find the Segment element
-    const segment = await findElement(this._stream, EbmlId.Segment, fileLength);
+    const FAST_SCAN_LIMIT = 512 * 1024;
+    const segmentSearchEnd = readStyle === ReadStyle.Fast ? Math.min(fileLength, FAST_SCAN_LIMIT) : fileLength;
+    const segment = await findElement(this._stream, EbmlId.Segment, fileLength, segmentSearchEnd);
     if (!segment) {
       this._valid = false;
       return;
@@ -911,8 +926,8 @@ export class MatroskaFile extends File {
 
     const segmentDataOffset = segment.offset + segment.headSize;
     this._segmentDataOffset = segmentDataOffset;
-    // Segment may have "unknown" EBML size (all 1-bits); use fileLength as cap
-    const segmentEnd = Math.min(segmentDataOffset + segment.dataSize, fileLength);
+    const segmentEnd = segmentDataOffset + segment.dataSize;
+    const budget: EbmlReadBudget = { count: 0 };
 
     // Parse segment children, using SeekHead to find major elements
     await this._stream.seek(segmentDataOffset, Position.Beginning);
@@ -921,22 +936,21 @@ export class MatroskaFile extends File {
     const elementPositions = new Map<number, number>();
 
     // Limit initial linear scan: 512 KB for Fast mode, full segment otherwise
-    const FAST_SCAN_LIMIT = 512 * 1024;
     const maxScanLimit = readStyle === ReadStyle.Fast ? FAST_SCAN_LIMIT : segment.dataSize;
     const maxScanOffset = Math.min(segmentEnd, segmentDataOffset + maxScanLimit);
     let seekHeadFound = false;
 
     while ((await this._stream.tell()) < maxScanOffset) {
-      const el = await readElement(this._stream);
+      const el = await readElement(this._stream, segmentEnd);
       if (!el) break;
 
       if (el.id === EbmlId.SeekHead) {
+        if (!await this.parseSeekHead(segmentDataOffset, el, elementPositions, budget)) continue;
         this._seekHeadEl = el;
-        await this.parseSeekHead(segmentDataOffset, el, elementPositions);
         // Check if the element immediately after SeekHead is a Void (SeekHead padding)
         const afterSeekHead = el.offset + el.headSize + el.dataSize;
         await this._stream.seek(afterSeekHead, Position.Beginning);
-        const maybeVoid = await readElement(this._stream);
+        const maybeVoid = afterSeekHead < maxScanOffset ? await readElement(this._stream, segmentEnd) : null;
         if (maybeVoid && maybeVoid.id === EbmlId.VoidElement) {
           this._voidAfterSeekHeadEl = maybeVoid;
         }
@@ -955,14 +969,13 @@ export class MatroskaFile extends File {
       await skipElement(this._stream, el);
     }
 
-    // If no SeekHead was found, do a fallback full-segment scan for missing elements.
-    // (When a SeekHead is present we trust its entries and do not scan further.)
-    if (!seekHeadFound &&
+    // In non-Fast modes, fall back to a full scan when no SeekHead was found.
+    if (readStyle !== ReadStyle.Fast && !seekHeadFound &&
         (!elementPositions.has(EbmlId.Tags) || !elementPositions.has(EbmlId.Attachments))) {
       const scanFrom = await this._stream.tell();
       await this._stream.seek(scanFrom, Position.Beginning);
       while ((await this._stream.tell()) < segmentEnd) {
-        const el = await readElement(this._stream);
+        const el = await readElement(this._stream, segmentEnd);
         if (!el) break;
         if (el.id === EbmlId.Tags || el.id === EbmlId.Attachments ||
             el.id === EbmlId.Chapters) {
@@ -974,11 +987,11 @@ export class MatroskaFile extends File {
 
     // Parse Info
     const infoOffset = elementPositions.get(EbmlId.Info);
-    if (infoOffset !== undefined && readProperties) {
+    if (infoOffset !== undefined) {
       await this._stream.seek(infoOffset, Position.Beginning);
-      const infoEl = await readElement(this._stream);
+      const infoEl = await readElement(this._stream, segmentEnd);
       if (infoEl && infoEl.id === EbmlId.Info) {
-        await this.parseInfo(infoEl, readProperties);
+        await this.parseInfo(infoEl, readProperties, budget);
       }
     }
 
@@ -986,9 +999,9 @@ export class MatroskaFile extends File {
     const tracksOffset = elementPositions.get(EbmlId.Tracks);
     if (tracksOffset !== undefined && readProperties) {
       await this._stream.seek(tracksOffset, Position.Beginning);
-      const tracksEl = await readElement(this._stream);
+      const tracksEl = await readElement(this._stream, segmentEnd);
       if (tracksEl && tracksEl.id === EbmlId.Tracks) {
-        await this.parseTracks(tracksEl);
+        await this.parseTracks(tracksEl, budget);
       }
     }
 
@@ -996,12 +1009,12 @@ export class MatroskaFile extends File {
     const tagsOffset = elementPositions.get(EbmlId.Tags);
     if (tagsOffset !== undefined) {
       await this._stream.seek(tagsOffset, Position.Beginning);
-      const tagsEl = await readElement(this._stream);
+      const tagsEl = await readElement(this._stream, segmentEnd);
       if (tagsEl && tagsEl.id === EbmlId.Tags) {
         this._tagsEl = tagsEl;
         this._tagsAllocatedSize = tagsEl.headSize + tagsEl.dataSize
           + await this.scanTrailingVoids(tagsEl.offset + tagsEl.headSize + tagsEl.dataSize, segmentEnd);
-        this._tag = await MatroskaTag.parseFromStream(this._stream, tagsEl);
+        this._tag = await MatroskaTag.parseFromStream(this._stream, tagsEl, budget);
       }
     }
 
@@ -1009,13 +1022,13 @@ export class MatroskaFile extends File {
     const attachmentsOffset = elementPositions.get(EbmlId.Attachments);
     if (attachmentsOffset !== undefined) {
       await this._stream.seek(attachmentsOffset, Position.Beginning);
-      const attachmentsEl = await readElement(this._stream);
+      const attachmentsEl = await readElement(this._stream, segmentEnd);
       if (attachmentsEl && attachmentsEl.id === EbmlId.Attachments) {
         this._attachmentsEl = attachmentsEl;
         this._attachmentsAllocatedSize = attachmentsEl.headSize + attachmentsEl.dataSize
           + await this.scanTrailingVoids(attachmentsEl.offset + attachmentsEl.headSize + attachmentsEl.dataSize, segmentEnd);
         if (!this._tag) this._tag = new MatroskaTag();
-        await this._tag.parseAttachments(this._stream, attachmentsEl);
+        await this._tag.parseAttachments(this._stream, attachmentsEl, this._deferAttachments, budget);
       }
     }
 
@@ -1023,16 +1036,21 @@ export class MatroskaFile extends File {
     const chaptersOffset = elementPositions.get(EbmlId.Chapters);
     if (chaptersOffset !== undefined) {
       await this._stream.seek(chaptersOffset, Position.Beginning);
-      const chaptersEl = await readElement(this._stream);
+      const chaptersEl = await readElement(this._stream, segmentEnd);
       if (chaptersEl && chaptersEl.id === EbmlId.Chapters) {
         this._chaptersEl = chaptersEl;
         this._chaptersAllocatedSize = chaptersEl.headSize + chaptersEl.dataSize
           + await this.scanTrailingVoids(chaptersEl.offset + chaptersEl.headSize + chaptersEl.dataSize, segmentEnd);
-        this._chapters = await MatroskaChapters.parseFromStream(this._stream, chaptersEl);
+        this._chapters = await MatroskaChapters.parseFromStream(this._stream, chaptersEl, budget);
         if (this._chapters.isEmpty()) {
           this._chapters = null;
         }
       }
+    }
+
+    if (budget.exhausted) {
+      this._valid = false;
+      return;
     }
 
     // Set properties
@@ -1043,16 +1061,11 @@ export class MatroskaFile extends File {
       this._properties.setDocType(docType);
       this._properties.setDocTypeVersion(docTypeVersion);
       this._properties.setFileLength(fileLength);
-
-      if (this._tag) {
-        this._tag.segmentTitle = this._properties.title;
-      }
     }
 
-    // Ensure a tag object always exists (even if empty)
-    if (!this._tag) {
-      this._tag = new MatroskaTag();
-    }
+    // A Title in Segment Info is a fallback even on tag-only opens.
+    this._tag ??= new MatroskaTag();
+    this._tag.segmentTitle = this._segmentTitle;
 
     // In Accurate mode: validate that each SeekHead entry actually points to the
     // expected element.  Mirrors C++ SeekHead::isValid().
@@ -1084,7 +1097,7 @@ export class MatroskaFile extends File {
     if (seek.has(EbmlId.Tags) && this._segmentDataOffset >= 0) {
       const absOff = this._segmentDataOffset + seek.get(EbmlId.Tags)!;
       await this._stream.seek(absOff, Position.Beginning);
-      const el = await readElement(this._stream);
+      const el = await readElement(this._stream, fileLength);
       if (el && el.id === EbmlId.Tags) {
         this._tagsEl = el;
         this._tagsAllocatedSize = el.headSize + el.dataSize
@@ -1099,7 +1112,7 @@ export class MatroskaFile extends File {
     if (seek.has(EbmlId.Attachments) && this._segmentDataOffset >= 0) {
       const absOff = this._segmentDataOffset + seek.get(EbmlId.Attachments)!;
       await this._stream.seek(absOff, Position.Beginning);
-      const el = await readElement(this._stream);
+      const el = await readElement(this._stream, fileLength);
       if (el && el.id === EbmlId.Attachments) {
         this._attachmentsEl = el;
         this._attachmentsAllocatedSize = el.headSize + el.dataSize
@@ -1114,7 +1127,7 @@ export class MatroskaFile extends File {
     if (seek.has(EbmlId.Chapters) && this._segmentDataOffset >= 0) {
       const absOff = this._segmentDataOffset + seek.get(EbmlId.Chapters)!;
       await this._stream.seek(absOff, Position.Beginning);
-      const el = await readElement(this._stream);
+      const el = await readElement(this._stream, fileLength);
       if (el && el.id === EbmlId.Chapters) {
         this._chaptersEl = el;
         this._chaptersAllocatedSize = el.headSize + el.dataSize
@@ -1144,7 +1157,7 @@ export class MatroskaFile extends File {
     await this._stream.seek(startOffset, Position.Beginning);
     while ((await this._stream.tell()) < maxOffset) {
       const savedPos = await this._stream.tell();
-      const el = await readElement(this._stream);
+      const el = await readElement(this._stream, maxOffset);
       if (!el || el.id !== EbmlId.VoidElement) {
         // Not a Void: put stream back and stop scanning
         await this._stream.seek(savedPos, Position.Beginning);
@@ -1161,20 +1174,24 @@ export class MatroskaFile extends File {
    * @param segmentDataOffset - Absolute byte offset of the segment data start.
    * @param seekHeadEl - The SeekHead EBML element to parse.
    * @param positions - Map to populate with element ID → file offset entries.
+   * @param budget - Shared segment element budget.
    */
   private async parseSeekHead(
     segmentDataOffset: number,
     seekHeadEl: EbmlElement,
     positions: Map<number, number>,
-  ): Promise<void> {
+    budget: EbmlReadBudget,
+  ): Promise<boolean> {
     const dataOffset = seekHeadEl.offset + seekHeadEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, seekHeadEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, seekHeadEl.dataSize, budget);
 
+    if (!children) return false;
     for (const child of children) {
       if (child.id === EbmlId.Seek) {
-        await this.parseSeekEntry(segmentDataOffset, child, positions);
+        await this.parseSeekEntry(segmentDataOffset, child, positions, budget);
       }
     }
+    return true;
   }
 
   /**
@@ -1182,160 +1199,139 @@ export class MatroskaFile extends File {
    * @param segmentDataOffset - Absolute byte offset of the segment data start.
    * @param seekEl - The Seek EBML element to parse.
    * @param positions - Map to update with element ID → file offset.
+   * @param budget - Shared element count of the SeekHead master.
    */
   private async parseSeekEntry(
     segmentDataOffset: number,
     seekEl: EbmlElement,
     positions: Map<number, number>,
+    budget: EbmlReadBudget,
   ): Promise<void> {
-    const dataOffset = seekEl.offset + seekEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, seekEl.dataSize);
+    const entry = await this.readSeekFields(seekEl, budget);
+    if (entry && Number.isSafeInteger(segmentDataOffset + entry.position)) {
+      positions.set(entry.id, segmentDataOffset + entry.position);
+    }
+  }
 
-    let seekId = 0;
-    let seekPosition = 0;
-
-    for (const child of children) {
-      switch (child.id) {
-        case EbmlId.SeekID:
-          seekId = await readUintValue(this._stream, child);
-          break;
-        case EbmlId.SeekPosition:
-          seekPosition = await readUintValue(this._stream, child);
-          break;
+  /** Read the first usable ID and position of an individual SeekHead entry. */
+  private async readSeekFields(
+    seekEl: EbmlElement, budget?: EbmlReadBudget,
+  ): Promise<{ id: number; position: number } | null> {
+    const children = await readChildElements(this._stream, seekEl.offset + seekEl.headSize, seekEl.dataSize, budget);
+    let id = 0;
+    let position: number | undefined;
+    for (const child of children ?? []) {
+      if (child.id === EbmlId.SeekID && id === 0 && child.dataSize === 4) {
+        id = await readUintValue(this._stream, child);
+      } else if (child.id === EbmlId.SeekPosition && position === undefined && child.dataSize <= 8) {
+        const value = await readUintValue(this._stream, child);
+        if (Number.isSafeInteger(value) && value >= 0) position = value;
       }
     }
-
-    if (seekId) {
-      positions.set(seekId, segmentDataOffset + seekPosition);
-    }
+    return id !== 0 && position !== undefined ? { id, position } : null;
   }
 
   /**
    * Parse the Segment Info element and update audio properties with duration and title.
    * @param infoEl - The Info EBML element to parse.
    * @param readProperties - Whether to populate audio properties.
+   * @param budget - Shared segment element budget.
    */
-  private async parseInfo(infoEl: EbmlElement, readProperties: boolean): Promise<void> {
-    if (!readProperties) return;
-    if (!this._properties) {
-      this._properties = new MatroskaProperties(this._readStyle);
-    }
-
+  private async parseInfo(infoEl: EbmlElement, readProperties: boolean, budget: EbmlReadBudget): Promise<void> {
     const dataOffset = infoEl.offset + infoEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, infoEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, infoEl.dataSize, budget);
+    if (!children) return;
 
-    let timestampScale = 1000000; // Default: 1ms in nanoseconds
+    const title = children.find(child => child.id === EbmlId.Title);
+    if (title) this._segmentTitle = await readStringValue(this._stream, title);
+    if (!readProperties) return;
+
+    this._properties ??= new MatroskaProperties(this._readStyle);
+    let timestampScale = 1000000;
     let duration = 0;
-    let title = "";
-
     for (const child of children) {
-      switch (child.id) {
-        case EbmlId.TimestampScale:
-          timestampScale = await readUintValue(this._stream, child);
-          break;
-        case EbmlId.Duration:
-          duration = await readFloatValue(this._stream, child);
-          break;
-        case EbmlId.Title:
-          title = await readStringValue(this._stream, child);
-          break;
+      if (child.id === EbmlId.TimestampScale) {
+        timestampScale = await readUintValue(this._stream, child);
+      } else if (child.id === EbmlId.Duration) {
+        duration = await readFloatValue(this._stream, child);
       }
     }
 
-    // Duration is in TimestampScale units; convert to milliseconds
-    if (duration > 0) {
-      const durationMs = Math.round((duration * timestampScale) / 1000000);
-      this._properties.setLengthInMilliseconds(durationMs);
+    const length = (duration * timestampScale) / 1000000;
+    if (length >= 0 && length + 0.5 <= 0x7fffffff) {
+      this._properties.setLengthInMilliseconds(Math.trunc(length));
     }
-    if (title) {
-      this._properties.setTitle(title);
-    }
+    this._properties.setTitle(this._segmentTitle);
   }
 
   /**
    * Parse the Tracks element to locate the first audio track.
    * @param tracksEl - The Tracks EBML element to parse.
+   * @param budget - Shared segment element budget.
    */
-  private async parseTracks(tracksEl: EbmlElement): Promise<void> {
+  private async parseTracks(tracksEl: EbmlElement, budget: EbmlReadBudget): Promise<void> {
     if (!this._properties) {
       this._properties = new MatroskaProperties(this._readStyle);
     }
 
     const dataOffset = tracksEl.offset + tracksEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, tracksEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, tracksEl.dataSize, budget);
 
-    let foundAudioTrack = false;
-
-    for (const child of children) {
-      if (child.id === EbmlId.TrackEntry) {
-        await this.parseTrackEntry(child, foundAudioTrack);
-        if (!foundAudioTrack && this._properties!.codecName) {
-          foundAudioTrack = true;
-        }
+    for (const child of children ?? []) {
+      if (child.id === EbmlId.TrackEntry && await this.parseTrackEntry(child, budget)) {
+        return;
       }
     }
   }
 
   /**
-   * Parse a single TrackEntry element and extract audio codec information.
+   * Extract audio properties from an eligible TrackEntry and apply them together.
    * @param trackEntryEl - The TrackEntry EBML element to parse.
-   * @param audioAlreadyFound - Whether an audio track has already been processed.
+   * @param budget - Shared element count of the Tracks master.
+   * @returns Whether this entry supplied a complete, representable audio description.
    */
-  private async parseTrackEntry(trackEntryEl: EbmlElement, audioAlreadyFound: boolean): Promise<void> {
+  private async parseTrackEntry(trackEntryEl: EbmlElement, budget: EbmlReadBudget): Promise<boolean> {
     const dataOffset = trackEntryEl.offset + trackEntryEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, trackEntryEl.dataSize);
+    const children = await readChildElements(this._stream, dataOffset, trackEntryEl.dataSize, budget);
 
-    let trackType = 0;
     let codecId = "";
+    let frequency = 0;
+    let channels = 0;
+    let bitDepth = 0;
 
-    for (const child of children) {
-      switch (child.id) {
-        case EbmlId.TrackType:
-          trackType = await readUintValue(this._stream, child);
-          break;
-        case EbmlId.CodecID:
-          codecId = await readStringValue(this._stream, child);
-          break;
+    for (const child of children ?? []) {
+      if (child.id === EbmlId.CodecID) {
+        codecId = await readStringValue(this._stream, child);
+      } else if (child.id === EbmlId.Audio) {
+        frequency = 8000;
+        channels = 1;
+        const fields = await readChildElements(
+          this._stream, child.offset + child.headSize, child.dataSize, budget,
+        );
+        for (const field of fields ?? []) {
+          switch (field.id) {
+            case EbmlId.SamplingFrequency:
+              frequency = await readFloatValue(this._stream, field);
+              break;
+            case EbmlId.Channels:
+              channels = await readUintValue(this._stream, field);
+              break;
+            case EbmlId.BitDepth:
+              bitDepth = await readUintValue(this._stream, field);
+              break;
+          }
+        }
       }
     }
 
-    // Only set audio properties from the first audio track (trackType === 2)
-    if (trackType === 2 && !audioAlreadyFound) {
+    if ((bitDepth || channels) && frequency >= 0 && frequency + 0.5 <= 0x7fffffff &&
+      bitDepth <= 0x7fffffff && channels <= 0x7fffffff) {
+      this._properties!.setSampleRate(Math.trunc(frequency));
+      this._properties!.setChannels(channels);
+      this._properties!.setBitsPerSample(bitDepth);
       this._properties!.setCodecName(codecId);
-
-      // Parse Audio sub-element
-      for (const child of children) {
-        if (child.id === EbmlId.Audio) {
-          await this.parseAudioElement(child);
-          break;
-        }
-      }
+      return true;
     }
-  }
-
-  /**
-   * Parse the Audio sub-element of a TrackEntry and populate sample rate,
-   * channel count, and bit depth on the audio properties.
-   * @param audioEl - The Audio EBML element to parse.
-   */
-  private async parseAudioElement(audioEl: EbmlElement): Promise<void> {
-    const dataOffset = audioEl.offset + audioEl.headSize;
-    const children = await readChildElements(this._stream, dataOffset, audioEl.dataSize);
-
-    for (const child of children) {
-      switch (child.id) {
-        case EbmlId.SamplingFrequency: {
-          const freq = await readFloatValue(this._stream, child);
-          this._properties!.setSampleRate(Math.round(freq));
-          break;
-        }
-        case EbmlId.Channels:
-          this._properties!.setChannels(await readUintValue(this._stream, child));
-          break;
-        case EbmlId.BitDepth:
-          this._properties!.setBitsPerSample(await readUintValue(this._stream, child));
-          break;
-      }
-    }
+    return false;
   }
 }

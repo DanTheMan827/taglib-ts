@@ -67,6 +67,17 @@ interface TrackInfo {
   trackId: number;
 }
 
+/** Read the track ID only if the version's complete fixed field is present. */
+async function readTrackId(stream: IOStream, trak: Mp4Atom): Promise<number | null> {
+  const tkhd = trak.find("tkhd");
+  if (!tkhd) return null;
+  await stream.seek(tkhd.offset);
+  const data = await stream.readBlock(Math.min(tkhd.length, 32));
+  if (data.length < 9) return null;
+  const idOffset = data.get(8) === 1 ? 28 : 20;
+  return data.length >= idOffset + 4 ? data.toUInt(idOffset) : null;
+}
+
 /** Finds the first audio track (`soun` handler). */
 async function findAudioTrack(stream: IOStream, atoms: Mp4Atoms): Promise<TrackInfo> {
   const info: TrackInfo = { trak: null, trackId: 0 };
@@ -81,18 +92,10 @@ async function findAudioTrack(stream: IOStream, atoms: Mp4Atoms): Promise<TrackI
     const data = await stream.readBlock(hdlr.length);
     if (!data.containsAt(ByteVector.fromString("soun", StringType.Latin1), 16)) continue;
 
+    const trackId = await readTrackId(stream, trak);
+    if (trackId === null) continue;
     info.trak = trak;
-    const tkhd = trak.find("tkhd");
-    if (tkhd) {
-      await stream.seek(tkhd.offset);
-      const tkhdData = await stream.readBlock(tkhd.length);
-      const tkVersion = tkhdData.get(8);
-      if (tkVersion === 1 && tkhdData.length >= 8 + 20 + 4) {
-        info.trackId = tkhdData.toUInt(28);
-      } else if (tkhdData.length >= 8 + 12 + 4) {
-        info.trackId = tkhdData.toUInt(20);
-      }
-    }
+    info.trackId = trackId;
     return info;
   }
   return info;
@@ -107,6 +110,7 @@ async function getNextTrackId(stream: IOStream, atoms: Mp4Atoms): Promise<number
 
   await stream.seek(mvhd.offset);
   const data = await stream.readBlock(mvhd.length);
+  if (data.length < 9) return 0;
   const version = data.get(8);
   const nextTrackIdOffset = version === 1 ? 116 : 104;
   if (data.length >= nextTrackIdOffset + 4) return data.toUInt(nextTrackIdOffset);
@@ -122,6 +126,7 @@ async function setNextTrackId(stream: IOStream, atoms: Mp4Atoms, newId: number):
 
   await stream.seek(mvhd.offset);
   const data = await stream.readBlock(mvhd.length);
+  if (data.length < 9) return;
   const version = data.get(8);
   const nextTrackIdOffset = version === 1 ? 116 : 104;
   if (data.length >= nextTrackIdOffset + 4) {
@@ -151,26 +156,16 @@ async function findChapterTrak(
       if (header.length < 8) break;
 
       const boxSize = header.toUInt();
-      if (boxSize < 8) break;
+      if (boxSize < 8 || boxSize > trefEnd - boxStart) break;
 
       const boxName = header.mid(4, 4).toString(StringType.Latin1);
       if (boxName === "chap" && boxSize >= 12) {
-        const refData = await stream.readBlock(boxSize - 8);
+        const refData = await stream.readBlock(4);
+        if (refData.length < 4) break;
         const refTrackId = refData.toUInt();
 
         for (const t of moov.findAll("trak")) {
-          const tkhd = t.find("tkhd");
-          if (!tkhd) continue;
-
-          await stream.seek(tkhd.offset);
-          const tkhdData = await stream.readBlock(tkhd.length);
-          if (tkhdData.length < 24) continue;
-
-          const version = tkhdData.get(8);
-          const tid = version === 1 && tkhdData.length >= 32
-            ? tkhdData.toUInt(28)
-            : tkhdData.toUInt(20);
-
+          const tid = await readTrackId(stream, t);
           if (tid === refTrackId) return t;
         }
       }
@@ -320,6 +315,8 @@ function buildChapterTrak(
   sampleSizes: number[],
   textDataOffset: offset_t,
   movieDuration: number,
+  movieTimescale: number,
+  leadMs: number,
 ): ByteVector {
   const count = chapters.length;
   const totalDuration = Math.round(durationMs * timescale / 1000.0);
@@ -428,12 +425,23 @@ function buildChapterTrak(
   mdiaContent.append(minf);
   const mdia = renderAtom("mdia", mdiaContent);
 
-  // edts / elst (edit list)
+  // Hide the leading placeholder in players that honor edit lists.
+  const leadDuration = Math.round(leadMs * movieTimescale / 1000);
+  const leadMediaTime = Math.round(leadMs * timescale / 1000);
+  const hasEmptyEdit = leadDuration > 0 && leadDuration < movieDuration;
   const elstData = new ByteVector();
-  elstData.append(ByteVector.fromUInt(1));             // entry count
-  elstData.append(ByteVector.fromUInt(movieDuration)); // segment duration
-  elstData.append(ByteVector.fromUInt(0));             // media time
-  elstData.append(ByteVector.fromUInt(0x00010000));    // media rate 1.0
+  elstData.append(ByteVector.fromUInt(hasEmptyEdit ? 2 : 1));
+  if (hasEmptyEdit) {
+    elstData.append(ByteVector.fromUInt(leadDuration));
+    elstData.append(ByteVector.fromUInt(0xffffffff));    // empty edit: media time -1
+    elstData.append(ByteVector.fromUInt(0x00010000));    // media rate 1.0
+    elstData.append(ByteVector.fromUInt(movieDuration - leadDuration));
+    elstData.append(ByteVector.fromUInt(leadMediaTime));
+  } else {
+    elstData.append(ByteVector.fromUInt(movieDuration));
+    elstData.append(ByteVector.fromUInt(0));
+  }
+  elstData.append(ByteVector.fromUInt(0x00010000));
   const elst = renderFullBox("elst", 0, 0, elstData);
   const edts = renderAtom("edts", elst);
 
@@ -445,12 +453,25 @@ function buildChapterTrak(
   return renderAtom("trak", trakContent);
 }
 
-/** Builds a `tref` atom containing a `chap` reference to the given track ID. */
-function buildTref(chapterTrackId: number): ByteVector {
-  const chapData = new ByteVector();
-  chapData.append(ByteVector.fromUInt(chapterTrackId));
-  const chap = renderAtom("chap", chapData);
-  return renderAtom("tref", chap);
+/** Builds the chapter reference box, for a new or an existing tref. */
+function buildChap(chapterTrackId: number): ByteVector {
+  return renderAtom("chap", ByteVector.fromUInt(chapterTrackId));
+}
+
+async function findTrefEntry(
+  stream: IOStream, tref: Mp4Atom, type: string,
+): Promise<{ offset: number; length: number } | null> {
+  const end = tref.offset + tref.length;
+  for (let offset = tref.offset + tref.headerSize; offset + 8 <= end;) {
+    await stream.seek(offset);
+    const header = await stream.readBlock(8);
+    if (header.length < 8) break;
+    const length = header.toUInt();
+    if (length < 8 || length > end - offset) break;
+    if (length >= 12 && header.mid(4, 4).toString(StringType.Latin1) === type) return { offset, length };
+    offset += length;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -490,7 +511,7 @@ interface SttsEntry {
 async function readStts(stream: IOStream, chapterTrak: Mp4Atom): Promise<SttsEntry[]> {
   const entries: SttsEntry[] = [];
   const stts = chapterTrak.find("mdia", "minf", "stbl", "stts");
-  if (!stts) return entries;
+  if (!stts || stts.length < 12) return entries;
 
   await stream.seek(stts.offset + 12);
   const data = await stream.readBlock(stts.length - 12);
@@ -508,7 +529,7 @@ async function readStts(stream: IOStream, chapterTrak: Mp4Atom): Promise<SttsEnt
 async function readStco(stream: IOStream, chapterTrak: Mp4Atom): Promise<number[]> {
   const offsets: number[] = [];
   const stco = chapterTrak.find("mdia", "minf", "stbl", "stco");
-  if (!stco) return offsets;
+  if (!stco || stco.length < 12) return offsets;
 
   await stream.seek(stco.offset + 12);
   const data = await stream.readBlock(stco.length - 12);
@@ -532,7 +553,7 @@ interface SampleSizeInfo {
 async function readStsz(stream: IOStream, chapterTrak: Mp4Atom): Promise<SampleSizeInfo> {
   const info: SampleSizeInfo = { defaultSize: 0, sampleCount: 0, perSampleSizes: [] };
   const stsz = chapterTrak.find("mdia", "minf", "stbl", "stsz");
-  if (!stsz) return info;
+  if (!stsz || stsz.length < 12) return info;
 
   await stream.seek(stsz.offset + 12);
   const data = await stream.readBlock(stsz.length - 12);
@@ -559,12 +580,14 @@ async function resolveSampleOffsets(
 ): Promise<number[]> {
   const chunkOffsets = await readStco(stream, chapterTrak);
   if (chunkOffsets.length === 0) return [];
+  // Bound chapter offsets by the number of samples the file can describe.
+  if (sizeInfo.sampleCount === 0 || sizeInfo.sampleCount > Math.floor((await stream.length()) / 4)) return [];
 
   interface StscEntry { firstChunk: number; samplesPerChunk: number }
   const stscEntries: StscEntry[] = [];
 
   const stsc = chapterTrak.find("mdia", "minf", "stbl", "stsc");
-  if (stsc) {
+  if (stsc && stsc.length >= 12) {
     await stream.seek(stsc.offset + 12);
     const data = await stream.readBlock(stsc.length - 12);
     if (data.length >= 4) {
@@ -582,13 +605,18 @@ async function resolveSampleOffsets(
   const sampleOffsets: number[] = [];
   let sampleIndex = 0;
 
+  let stscIndex = 0;
   for (let chunkIdx = 0; chunkIdx < chunkOffsets.length; chunkIdx++) {
     const chunkNum = chunkIdx + 1;
-    let samplesInChunk = stscEntries[0].samplesPerChunk;
-    for (const e of stscEntries) {
-      if (e.firstChunk <= chunkNum) samplesInChunk = e.samplesPerChunk;
-      else break;
+    while (stscIndex + 1 < stscEntries.length &&
+      stscEntries[stscIndex + 1].firstChunk <= chunkNum) {
+      ++stscIndex;
     }
+    let samplesInChunk = stscEntries[stscIndex].samplesPerChunk;
+
+    const remainingSamples = sizeInfo.sampleCount - sampleIndex;
+    if (remainingSamples === 0) break;
+    samplesInChunk = Math.min(samplesInChunk, remainingSamples);
 
     let offsetInChunk = 0;
     for (let s = 0; s < samplesInChunk; s++) {
@@ -618,33 +646,37 @@ async function readTextSample(stream: IOStream, offset: number, maxSize: number)
 // Remove helpers
 // ---------------------------------------------------------------------------
 
-/** Removes the `tref` atom from the audio track and updates sizes/offsets. */
+/** Remove only the tref that contains chapters, preserving references to other tracks. */
 async function removeAudioTref(
   stream: IOStream,
   atoms: Mp4Atoms,
   audioTrak: Mp4Atom,
-): Promise<void> {
-  for (const child of audioTrak.children) {
-    if (child.name !== "tref") continue;
+): Promise<{ offset: number; length: number } | null> {
+  for (const tref of audioTrak.children) {
+    if (tref.name !== "tref") continue;
+    const chap = await findTrefEntry(stream, tref, "chap");
+    if (!chap) continue;
 
-    const trefOff = child.offset;
-    const trefLen = child.length;
-
-    // Fix audio trak size on disk BEFORE removal, then update moov.
+    const removeTref = chap.length + tref.headerSize === tref.length;
+    const removed = removeTref ? { offset: tref.offset, length: tref.length } : chap;
+    // Chapter-reference removal only supports ordinary 32-bit parent headers.
+    await stream.seek(tref.offset);
+    const trefSize = (await stream.readBlock(4)).toUInt();
     await stream.seek(audioTrak.offset);
-    const trakSize = (await stream.readBlock(4)).toUInt();
-    await stream.seek(audioTrak.offset);
-    await stream.writeBlock(ByteVector.fromUInt(trakSize - trefLen));
+    const trackSize = (await stream.readBlock(4)).toUInt();
+    if (trefSize !== tref.length || trackSize !== audioTrak.length
+        || trefSize < removed.length || trackSize < removed.length) return null;
 
-    const moovPath = atoms.path("moov");
-    await updateParentSizes(stream, moovPath, -trefLen);
+    const parents = [...atoms.path("moov"), audioTrak];
+    if (!removeTref) parents.push(tref);
+    await updateParentSizes(stream, parents, -removed.length);
+    await stream.removeBlock(removed.offset, removed.length);
 
-    await stream.removeBlock(trefOff, trefLen);
-
-    const updatedAtoms = await parseAtoms(stream);
-    await updateChunkOffsets(stream, updatedAtoms, -trefLen, trefOff);
-    return;
+    // The helper shifts existing atom descriptors to their new physical offsets.
+    await updateChunkOffsets(stream, atoms, -removed.length, removed.offset);
+    return removed;
   }
+  return null;
 }
 
 /** Finds the top-level `mdat` atom containing the given file offset (in its data region). */
@@ -672,6 +704,7 @@ async function mdatIsUsedByAnyTrack(
   if (!moov) return false;
 
   for (const stco of moov.findAll("stco", true)) {
+    if (stco.length < 16) continue;
     await stream.seek(stco.offset + 12);
     const data = await stream.readBlock(stco.length - 12);
     if (data.length < 4) continue;
@@ -686,6 +719,7 @@ async function mdatIsUsedByAnyTrack(
   }
 
   for (const co64 of moov.findAll("co64", true)) {
+    if (co64.length < 20) continue;
     await stream.seek(co64.offset + 12);
     const data = await stream.readBlock(co64.length - 12);
     if (data.length < 4) continue;
@@ -708,7 +742,7 @@ async function removeQTChapterTrack(
   atoms: Mp4Atoms,
   moov: Mp4Atom,
   chapterTrak: Mp4Atom,
-  audioTrak: Mp4Atom,
+  _audioTrak: Mp4Atom,
 ): Promise<void> {
   // Identify the chapter mdat BEFORE removal (while stco is still valid).
   let chapterMdatOffset: offset_t = -1;
@@ -721,17 +755,6 @@ async function removeQTChapterTrack(
         chapterMdatOffset = mdat.offset;
         chapterMdatSize = mdat.length;
       }
-    }
-  }
-
-  // Capture tref location
-  let trefOff: offset_t = -1;
-  let trefLen = 0;
-  for (const child of audioTrak.children) {
-    if (child.name === "tref") {
-      trefOff = child.offset;
-      trefLen = child.length;
-      break;
     }
   }
 
@@ -749,15 +772,12 @@ async function removeQTChapterTrack(
 
   await stream.removeBlock(chapterOff, chapterLen);
 
-  const afterTrakRemoval = await parseAtoms(stream);
-  await updateChunkOffsets(stream, afterTrakRemoval, -chapterLen, chapterOff);
+  await updateChunkOffsets(stream, atoms, -chapterLen, chapterOff);
 
-  // Remove tref from audio trak (lower offset, still valid).
+  // Remove the chapter reference after removing the higher-offset chapter track.
   const afterTrakAtoms = await parseAtoms(stream);
   const audioTrak2 = await findAudioTrack(stream, afterTrakAtoms);
-  if (audioTrak2.trak) {
-    await removeAudioTref(stream, afterTrakAtoms, audioTrak2.trak);
-  }
+  const removedRef = audioTrak2.trak ? await removeAudioTref(stream, afterTrakAtoms, audioTrak2.trak) : null;
 
   // Decide whether the chapter mdat is safe to delete.
   if (chapterMdatOffset < 0) return;
@@ -765,7 +785,7 @@ async function removeQTChapterTrack(
   // Shift the original mdat offset by however much was removed before it.
   let adjustedOffset = chapterMdatOffset;
   if (chapterMdatOffset > chapterOff) adjustedOffset -= chapterLen;
-  if (trefOff >= 0 && chapterMdatOffset > trefOff) adjustedOffset -= trefLen;
+  if (removedRef && adjustedOffset > removedRef.offset) adjustedOffset -= removedRef.length;
 
   // Re-parse to verify no surviving track references this mdat.
   const cleanAtoms = await parseAtoms(stream);
@@ -804,11 +824,12 @@ export class QtChapters extends Mp4ChapterHolder {
    * Returns the chapter list, reading from disk on first call.
    *
    * @param stream - The MP4 file stream.
+   * @param parsedAtoms - Up-to-date atoms already parsed by the file, when available.
    * @returns The chapter list (start times in ms).
    */
-  override async getChapters(stream: IOStream): Promise<Mp4Chapter[]> {
+  override async getChapters(stream: IOStream, parsedAtoms?: Mp4Atoms): Promise<Mp4Chapter[]> {
     if (!this._loaded) {
-      await this.read(stream);
+      await this.read(stream, parsedAtoms);
       this._loaded = true;
       this._modified = false;
     }
@@ -819,13 +840,14 @@ export class QtChapters extends Mp4ChapterHolder {
    * Reads QuickTime chapters from the chapter text track.
    *
    * @param stream - The MP4 file stream.
+   * @param parsedAtoms - Up-to-date atoms already parsed by the file, when available.
    * @returns `true` if a chapter track was found and parsed.
    */
-  override async read(stream: IOStream): Promise<boolean> {
+  override async read(stream: IOStream, parsedAtoms?: Mp4Atoms): Promise<boolean> {
     this._modified = false;
     this._chapters = [];
 
-    const atoms = await parseAtoms(stream);
+    const atoms = parsedAtoms ?? await parseAtoms(stream);
     const audio = await findAudioTrack(stream, atoms);
     if (!audio.trak) return false;
 
@@ -840,6 +862,7 @@ export class QtChapters extends Mp4ChapterHolder {
     const offsets = await resolveSampleOffsets(stream, chapterTrak, sizeInfo);
     if (offsets.length === 0) return false;
 
+    const fileLength = await stream.length();
     let sampleIndex = 0;
     let currentTime = 0;
 
@@ -852,7 +875,13 @@ export class QtChapters extends Mp4ChapterHolder {
           sampleSize = sizeInfo.perSampleSizes[sampleIndex];
         }
 
-        const title = await readTextSample(stream, offsets[sampleIndex], sampleSize);
+        const offset = offsets[sampleIndex];
+        const nextOffset = offsets[sampleIndex + 1];
+        if (offset < 0 || offset > fileLength || sampleSize > fileLength - offset ||
+          (nextOffset !== undefined && (nextOffset <= offset || sampleSize > nextOffset - offset))) {
+          return false;
+        }
+        const title = await readTextSample(stream, offset, sampleSize);
         const startTimeMs = Math.round(currentTime * 1000.0 / trackInfo.timescale);
         this._chapters.push({ title, startTime: startTimeMs });
 
@@ -913,7 +942,8 @@ export class QtChapters extends Mp4ChapterHolder {
     // QT chapter tracks always start at media time 0. If the first chapter has a
     // non-zero start time, prepend a dummy chapter at time 0 with an empty title.
     const workingChapters: Mp4Chapter[] = [...this._chapters];
-    if (workingChapters.length > 0 && workingChapters[0].startTime > 0) {
+    const leadMs = workingChapters[0]?.startTime ?? 0;
+    if (leadMs > 0) {
       workingChapters.unshift({ title: "", startTime: 0 });
     }
 
@@ -922,47 +952,34 @@ export class QtChapters extends Mp4ChapterHolder {
     const timescale = 1000;
     const sampleSizes = calculateSampleSizes(workingChapters);
 
-    // Build tref/chap atom for audio track
-    const trefAtom = buildTref(chapterTrackId);
+    const existingTref = audio.trak.find("tref");
+    const chap = buildChap(chapterTrackId);
+    const refPayload = existingTref ? chap : renderAtom("tref", chap);
+    const trakInsertOffset = audio.trak.offset + audio.trak.length;
+    const refInsertOffset = existingTref ? existingTref.offset + existingTref.length : trakInsertOffset;
 
-    // Two-pass build: first to measure size, then with correct stco offsets.
+    // Measure the chapter track before building its final text sample offsets.
     const trakMeasure = buildChapterTrak(
       chapterTrackId, timescale, durationMs, workingChapters, sampleSizes, 0, movieInfo.duration,
+      movieInfo.timescale, leadMs,
     );
-    const totalInsert = trefAtom.length + trakMeasure.length;
-    // Text samples go inside an mdat atom at EOF; stco points past the 8-byte mdat header.
+    const totalInsert = refPayload.length + trakMeasure.length;
     const textDataOffset = await stream.length() + totalInsert + 8;
-
     const trakAtom = buildChapterTrak(
       chapterTrackId, timescale, durationMs, workingChapters, sampleSizes, textDataOffset, movieInfo.duration,
+      movieInfo.timescale, leadMs,
     );
 
-    // Combined payload: tref (inside audio trak) + chapter trak (moov sibling)
-    const combinedPayload = new ByteVector();
-    combinedPayload.append(trefAtom);
-    combinedPayload.append(trakAtom);
+    // Insert the chapter track first. The original audio offset tables between
+    // these insertion points must each move only for the insertions they follow.
+    await stream.insert(trakAtom, trakInsertOffset, 0);
+    await updateChunkOffsets(stream, atoms, trakAtom.length, trakInsertOffset);
+    await stream.insert(refPayload, refInsertOffset, 0);
+    await updateChunkOffsets(stream, atoms, refPayload.length, refInsertOffset);
 
-    // Insert at the end of the audio trak boundary.
-    const insertOffset = audio.trak.offset + audio.trak.length;
-    await stream.insert(combinedPayload, insertOffset, 0);
-
-    // Fix audio trak size on disk (only tref goes inside audio trak)
-    await stream.seek(audio.trak.offset);
-    const audioTrakSize = (await stream.readBlock(4)).toUInt();
-    await stream.seek(audio.trak.offset);
-    await stream.writeBlock(ByteVector.fromUInt(audioTrakSize + trefAtom.length));
-
-    // Fix moov size (both tref and chapter trak are inside moov).
-    // Use the ORIGINAL atom tree (atoms / audio) – moov offset is unchanged because it
-    // precedes insertOffset, so no re-parse is needed here.
-    const moovPath = atoms.path("moov");
-    await updateParentSizes(stream, moovPath, combinedPayload.length);
-
-    // Fix existing chunk offsets using the ORIGINAL atom tree so that the new chapter
-    // trak's stco (which already carries the correct final offset) is NOT touched.
-    // Passing `atoms` (pre-insertion tree) mirrors the C++ `activeAtoms` usage in
-    // mp4qtchapterlist.cpp:1261 ("original atom tree only – new chapter stco is correct").
-    await updateChunkOffsets(stream, atoms, combinedPayload.length, insertOffset);
+    if (existingTref) await updateParentSizes(stream, [existingTref], refPayload.length);
+    await updateParentSizes(stream, [audio.trak], refPayload.length);
+    await updateParentSizes(stream, atoms.path("moov"), totalInsert);
 
     // Phase 4: Append text samples in mdat at EOF
     const textSamples = new ByteVector();

@@ -17,7 +17,7 @@ Native **TypeScript** port of [TagLib](https://taglib.org/) for browsers, Node.j
 ## Quick Start
 
 ```bash
-npm install @dantheman827/taglib-ts 
+npm install @dantheman827/taglib-ts
 ```
 
 ### Simple API — read tags
@@ -49,7 +49,7 @@ const modified = await writeTags(file, {
 });
 
 if (modified) {
-  const blob = new Blob([modified], { type: 'audio/mpeg' });
+  const blob = new Blob([new Uint8Array(modified)], { type: 'audio/mpeg' });
   // trigger a download, send to a server, etc.
 }
 ```
@@ -61,7 +61,7 @@ format-specific metadata.
 
 ```ts
 import { FileRef } from '@dantheman827/taglib-ts/fileRef.js';
-import { ReadStyle } from "@dantheman827/taglib-ts/toolkit/types.js";
+import { ByteVectorStream } from "@dantheman827/taglib-ts/toolkit/byteVectorStream.js";
 
 const ref = await FileRef.fromBlob(blob, 'track.mp3');
 
@@ -77,7 +77,7 @@ if (ref.isValid) {
     tag.title  = 'Updated Title';
     tag.artist = 'Updated Artist';
   }
-  ref.save(); // writes into the in-memory stream
+  await ref.save(); // writes into the in-memory stream
 
   // Retrieve the modified bytes
   const modified = ref.file()!.stream() as ByteVectorStream;
@@ -185,7 +185,7 @@ static async fromBlob(blob: Blob, filename?: string, readProperties?: boolean, r
 | `tag()` | `Tag \| null` | The unified tag for this file |
 | `audioProperties()` | `AudioProperties \| null` | Stream audio properties |
 | `file()` | `File \| null` | The underlying format-specific `File` object |
-| `save()` | `boolean` | Save tag changes back to the in-memory stream |
+| `save()` | `Promise<boolean>` | Save tag changes back to the in-memory stream |
 | `properties()` | `PropertyMap` | All tags as a key→string[] map |
 | `setProperties(map)` | `PropertyMap` | Set tags from a PropertyMap; returns unsupported keys |
 | `complexPropertyKeys()` | `string[]` | Keys with complex (non-string) values (e.g. `PICTURE`) |
@@ -248,6 +248,8 @@ abstract class AudioProperties {
 A case-insensitive, ordered `Map<string, string[]>` for storing tag key/value pairs.
 
 ```ts
+import { PropertyMap } from "@dantheman827/taglib-ts/toolkit/propertyMap.js";
+
 const map = new PropertyMap();
 map.replace('TITLE',  ['My Song']);
 map.replace('ARTIST', ['My Artist', 'Another Artist']);
@@ -265,7 +267,7 @@ for (const [key, values] of map.entries()) {
 import { detectByExtension, detectByContent } from '@dantheman827/taglib-ts/formatDetection.js';
 
 const format = detectByExtension('track.mp3');     // 'mpeg'
-const format2 = detectByContent(stream);            // null | format string
+const format2 = await detectByContent(stream);            // null | format string
 ```
 
 ---
@@ -282,7 +284,7 @@ const format2 = detectByContent(stream);            // null | format string
 | `.spx` | OGG Speex | Vorbis Comment |
 | `.flac` (in OGG) | OGG FLAC | Vorbis Comment |
 | `.wav` | WAV / RIFF | ID3v2, RIFF Info |
-| `.aif`, `.aiff`, `.aifc` | AIFF | ID3v2 |
+| `.aif`, `.aiff`, `.aifc` | AIFF | ID3v2 and native NAME/AUTH/copyright/ANNO text |
 | `.mpc` | Musepack (SV4–SV8) | APEv2, ID3v1 |
 | `.wv` | WavPack | APEv2, ID3v1 |
 | `.ape` | Monkey's Audio | APEv2, ID3v1 |
@@ -294,13 +296,14 @@ const format2 = detectByContent(stream);            // null | format string
 
 ## Streams & Browser Usage
 
-All format readers work on an in-memory `ByteVectorStream`.  There is no file
-system access — audio data is passed in as a `Uint8Array` and the (possibly
-modified) bytes are returned as a `Uint8Array`.
+All format readers support an in-memory `ByteVectorStream`. With that stream, audio data is passed in as a `Uint8Array`, and the modified data is available as a `Uint8Array`. To batch edits on a writable stream without repeatedly moving unchanged audio data, open a `DeferredWriteStream` over it and call `commit()` after saving.
+
+As in native TagLib, calling `clear()` or `truncate()` on a `DeferredWriteStream` preserves its logical cursor.
 
 ```ts
 import { ByteVectorStream } from "@dantheman827/taglib-ts/toolkit/byteVectorStream.js";
 import { ByteVector } from '@dantheman827/taglib-ts/byteVector.js';
+import { FileRef } from "@dantheman827/taglib-ts/fileRef.js";
 
 const bv     = ByteVector.fromByteArray(myUint8Array);
 const stream = new ByteVectorStream(bv);

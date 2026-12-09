@@ -121,30 +121,33 @@ export async function readElementId(stream: IOStream): Promise<[number, number]>
 
 /**
  * Read a VINT (variable-length integer) from a stream.
- * Returns [sizeLength, value] or [0, 0] on failure.
+ * Returns [sizeLength, value, unknownSize] or [0, 0, false] on failure.
  * The VINT marker bit is masked off to get the actual data value.
  */
-export async function readVint(stream: IOStream): Promise<[number, number]> {
+export async function readVint(stream: IOStream): Promise<[number, number, boolean]> {
   const firstByteVec = await stream.readBlock(1);
-  if (firstByteVec.length !== 1) return [0, 0];
+  if (firstByteVec.length !== 1) return [0, 0, false];
 
   const firstByte = firstByteVec.get(0);
   const numBytes = vintSizeLength(firstByte, 8);
-  if (!numBytes) return [0, 0];
+  if (!numBytes) return [0, 0, false];
 
   // Mask off the VINT marker bit
   const mask = (1 << (8 - numBytes)) - 1;
   let value = firstByte & mask;
+  let unknownSize = value === mask;
 
   if (numBytes > 1) {
     const rest = await stream.readBlock(numBytes - 1);
-    if (rest.length !== numBytes - 1) return [0, 0];
+    if (rest.length !== numBytes - 1) return [0, 0, false];
     for (let i = 0; i < rest.length; i++) {
-      value = value * 256 + rest.get(i);
+      const byte = rest.get(i);
+      value = value * 256 + byte;
+      unknownSize = unknownSize && byte === 0xff;
     }
   }
 
-  return [numBytes, value];
+  return [numBytes, value, unknownSize];
 }
 
 /** An EBML element header parsed from a stream. */
@@ -159,15 +162,23 @@ export interface EbmlElement {
 
 /**
  * Read the next EBML element header from the stream.
- * Returns null on failure.
+ * Returns null if the header or its payload extends beyond the enclosing range.
+ * @param stream - Stream positioned at the element ID.
+ * @param maxOffset - Exclusive boundary; defaults to the end of the stream.
  */
-export async function readElement(stream: IOStream): Promise<EbmlElement | null> {
+export async function readElement(stream: IOStream, maxOffset?: number): Promise<EbmlElement | null> {
+  const endOffset = maxOffset ?? await stream.length();
   const offset = await stream.tell();
+  if (offset >= endOffset) return null;
   const [id, idLen] = await readElementId(stream);
   if (!id) return null;
 
-  const [sizeLen, dataSize] = await readVint(stream);
-  if (!sizeLen) return null;
+  const [sizeLen, rawSize, unknownSize] = await readVint(stream);
+  const remaining = endOffset - (offset + idLen + sizeLen);
+  const dataSize = unknownSize ? remaining : rawSize;
+  if (!sizeLen || remaining < 0 || !Number.isSafeInteger(dataSize) || dataSize > remaining) {
+    return null;
+  }
 
   return {
     id,
@@ -187,9 +198,11 @@ export async function skipElement(stream: IOStream, element: EbmlElement): Promi
 /**
  * Find a specific element by ID within a range. Skips unmatched elements.
  */
-export async function findElement(stream: IOStream, targetId: number, maxOffset: number): Promise<EbmlElement | null> {
-  while ((await stream.tell()) < maxOffset) {
-    const element = await readElement(stream);
+export async function findElement(
+  stream: IOStream, targetId: number, maxOffset: number, maxScanOffset: number = maxOffset,
+): Promise<EbmlElement | null> {
+  while ((await stream.tell()) < maxScanOffset) {
+    const element = await readElement(stream, maxOffset);
     if (!element) return null;
     if (element.id === targetId) return element;
     await skipElement(stream, element);
@@ -197,18 +210,57 @@ export async function findElement(stream: IOStream, targetId: number, maxOffset:
   return null;
 }
 
+/** Maximum element count per master and across each parsed segment. */
+const MAX_EBML_ELEMENTS_PER_LEVEL = 50_000;
+const MAX_EBML_ELEMENT_COUNT = 1_000_000;
+
 /**
- * Read all child elements within a master element's data range.
+ * Shared descendant count for parsing EBML master trees in one segment.
+ * @internal
  */
-export async function readChildElements(stream: IOStream, parentDataOffset: number, parentDataSize: number): Promise<EbmlElement[]> {
+export interface EbmlReadBudget {
+  /** Number of child headers traversed, including descendants. */
+  count: number;
+  /** File-length-scaled upper bound, calculated on first use. */
+  limit?: number;
+  /** Whether a declaration exceeded the shared budget. */
+  exhausted?: boolean;
+}
+
+/**
+ * Read the children of an EBML master. A broken child header invalidates this master,
+ * not its siblings. In that case, return null and leave the stream at the master's end.
+ * @param stream - Source file stream.
+ * @param parentDataOffset - Start of the master's payload.
+ * @param parentDataSize - Size of the master's payload.
+ * @param budget - Shared count for all levels of the master tree.
+ */
+export async function readChildElements(
+  stream: IOStream, parentDataOffset: number, parentDataSize: number,
+  budget: EbmlReadBudget = { count: 0 },
+): Promise<EbmlElement[] | null> {
   const endOffset = parentDataOffset + parentDataSize;
+  if (budget.limit === undefined) {
+    const length = await stream.length();
+    if (length < 0) return null;
+    budget.limit = Math.min(MAX_EBML_ELEMENT_COUNT, Math.max(1024, Math.floor(length / 32)));
+  }
   const children: EbmlElement[] = [];
   await stream.seek(parentDataOffset, Position.Beginning);
   while ((await stream.tell()) < endOffset) {
-    const element = await readElement(stream);
-    if (!element) break;
-    children.push(element);
+    const element = await readElement(stream, endOffset);
+    if (element && budget.count >= budget.limit) budget.exhausted = true;
+    if (!element || budget.exhausted || children.length >= MAX_EBML_ELEMENTS_PER_LEVEL) {
+      await stream.seek(endOffset, Position.Beginning);
+      return null;
+    }
+    ++budget.count;
     await skipElement(stream, element);
+    if ((element.id === EbmlId.Duration || element.id === EbmlId.SamplingFrequency)
+        && element.dataSize !== 0 && element.dataSize !== 4 && element.dataSize !== 8) {
+      continue;
+    }
+    children.push(element);
   }
   return children;
 }
@@ -294,31 +346,28 @@ export function encodeId(id: number): ByteVector {
 }
 
 /**
- * Encode a VINT (variable-length integer) for EBML element sizes.
- * The minimum size is used unless minBytes is specified.
+ * Encode a known EBML element size. The all-ones value at each width is reserved.
+ * @param value - Nonnegative size; use bigint for values beyond safe integer range.
+ * @param minBytes - Minimum field width to preserve when updating an existing size.
+ * @returns The EBML size field, including its width marker.
  */
-export function encodeVint(value: number, minBytes: number = 0): ByteVector {
-  // Determine the number of bytes needed
-  let numBytes: number;
-  if (value < 0x7E && minBytes <= 1) numBytes = 1;         // 2^7 - 2
-  else if (value < 0x3FFE && minBytes <= 2) numBytes = 2;  // 2^14 - 2
-  else if (value < 0x1FFFFE && minBytes <= 3) numBytes = 3;// 2^21 - 2
-  else if (value < 0x0FFFFFFE && minBytes <= 4) numBytes = 4; // 2^28 - 2
-  else numBytes = Math.max(minBytes, 5);
-
-  // Clamp to reasonable range
-  if (numBytes > 8) numBytes = 8;
-
-  // The marker bit is placed in the most-significant bit position for numBytes
-  const markerBit = 1 << (8 - numBytes); // e.g., 0x80 for 1, 0x40 for 2, etc.
-  const bytes = new Uint8Array(numBytes);
-  let v = value;
-  for (let i = numBytes - 1; i >= 0; i--) {
-    bytes[i] = v & 0xFF;
-    v >>>= 8;
+export function encodeVint(value: number | bigint, minBytes: number = 0): ByteVector {
+  if ((typeof value === "number" && !Number.isSafeInteger(value)) ||
+    value < 0 || !Number.isInteger(minBytes) || minBytes < 0 || minBytes > 8) {
+    throw new RangeError("Invalid EBML size or minimum field width");
   }
-  // Set marker bit in first byte
-  bytes[0] |= markerBit;
+
+  let size = BigInt(value);
+  let width = Math.max(1, minBytes);
+  while (width <= 8 && size >= (1n << BigInt(7 * width)) - 1n) ++width;
+  if (width > 8) throw new RangeError("EBML size exceeds the eight-byte range");
+
+  const bytes = new Uint8Array(width);
+  for (let i = width - 1; i >= 0; i--) {
+    bytes[i] = Number(size & 0xffn);
+    size >>= 8n;
+  }
+  bytes[0] |= 1 << (8 - width);
   return new ByteVector(bytes);
 }
 
@@ -344,7 +393,16 @@ export function renderStringElement(id: number, value: string): ByteVector {
 /**
  * Render an unsigned integer EBML element (big-endian, minimal byte count).
  */
-export function renderUintElement(id: number, value: number): ByteVector {
+export function renderUintElement(id: number, value: number | bigint): ByteVector {
+  if (typeof value === "bigint") {
+    const bytes: number[] = [];
+    let remaining = value;
+    do {
+      bytes.push(Number(remaining & 0xffn));
+      remaining >>= 8n;
+    } while (remaining > 0n);
+    return renderEbmlElement(id, new ByteVector(Uint8Array.from(bytes.reverse())));
+  }
   if (value === 0) {
     return renderEbmlElement(id, new ByteVector(new Uint8Array([0])));
   }
@@ -367,17 +425,12 @@ export function renderUintElement(id: number, value: number): ByteVector {
  * Minimum size is 2 bytes (1 byte id + 1 byte vint(0)).
  */
 export function renderVoidElement(totalSize: number): ByteVector {
-  // Void id = 0xEC (1 byte), then vint(dataSize)
-  // We need: 1 (id) + vint_size(dataSize) + dataSize = totalSize
+  // Choose a width that fits the payload while preserving the requested total size.
   if (totalSize < 2) return new ByteVector(new Uint8Array(totalSize));
-  let dataSize = totalSize - 2; // 1 byte id + 1 byte vint
-  if (dataSize >= 0x7E) {
-    dataSize = totalSize - 3; // 1 byte id + 2 byte vint
-  }
-  if (dataSize >= 0x3FFE) {
-    dataSize = totalSize - 4;
-  }
-  const vint = encodeVint(dataSize);
+  let width = 1;
+  while (totalSize - 1 - width >= (1n << BigInt(7 * width)) - 1n) ++width;
+  const dataSize = totalSize - 1 - width;
+  const vint = encodeVint(dataSize, width);
   const header = combineByteVectors([encodeId(EbmlId.VoidElement), vint]);
   const padding = new ByteVector(new Uint8Array(dataSize));
   return combineByteVectors([header, padding]);
