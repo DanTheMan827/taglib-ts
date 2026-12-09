@@ -246,7 +246,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           shopt -s nullglob
-          files=(dist-package/*.tgz)
+          files=(./dist-package/*.tgz)
           if [ ${#files[@]} -ne 1 ]; then
             echo "::error::Expected exactly one .tgz, found ${#files[@]}"
             exit 1
