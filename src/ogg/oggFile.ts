@@ -387,8 +387,16 @@ export abstract class OggFile extends File {
   // Packet access
   // ---------------------------------------------------------------------------
 
-  /** Maximum bytes to assemble for a logical packet, based on its codec. */
-  protected maxPacketAssemblySize(_index: number, _identification?: ByteVector): number {
+  /**
+   * Maximum bytes to assemble for a logical packet, based on its codec.
+   * @param _index - Index of the packet being assembled.
+   * @param _identification - Completed identification packet, when available.
+   * @param _previousPacket - Completed packet immediately before this one.
+   * @returns The packet's assembly limit, or Infinity for unbounded packets.
+   */
+  protected maxPacketAssemblySize(
+    _index: number, _identification?: ByteVector, _previousPacket?: ByteVector,
+  ): number {
     return Number.POSITIVE_INFINITY;
   }
 
@@ -638,7 +646,10 @@ export abstract class OggFile extends File {
         const size = sizes[i];
         const extendsPrevious = i === 0 && page.isContinuation && continued;
         const assembledLength = extendsPrevious ? currentPacket.length : 0;
-        if (size > this.maxPacketAssemblySize(packetIndex, this._packets.get(0)) - assembledLength) {
+        const packetLimit = this.maxPacketAssemblySize(
+          packetIndex, this._packets.get(0), this._packets.get(packetIndex - 1),
+        );
+        if (size > packetLimit - assembledLength) {
           this._valid = false;
           return;
         }

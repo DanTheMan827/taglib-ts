@@ -37,6 +37,8 @@ export class OggFlacFile extends OggFile {
   private _tag: XiphComment;
   /** Parsed FLAC audio properties from the STREAMINFO block, or `null` if not yet read. */
   private _properties: FlacProperties | null = null;
+  /** Whether sequential packet assembly has passed the final metadata block. */
+  private _metadataEnded = false;
 
   /**
    * Number of header packets in an OGG FLAC stream (identification + Vorbis comment).
@@ -119,11 +121,27 @@ export class OggFlacFile extends OggFile {
   // Private
   // ---------------------------------------------------------------------------
 
-  protected override maxPacketAssemblySize(index: number, identification?: ByteVector): number {
-    if (index === 0 || (identification && index <= identification.toUShort(7, true))) {
-      return MAX_OGG_FLAC_METADATA_PACKET_SIZE;
+  /**
+   * Bound metadata until its last-block marker, independently of the mapping's advisory count.
+   * @param index - Index of the packet being assembled in stream order.
+   * @param identification - Completed identification packet, when available.
+   * @param previousPacket - Completed packet immediately before this one.
+   * @returns The metadata limit, or the base policy after metadata has ended.
+   */
+  protected override maxPacketAssemblySize(
+    index: number, identification?: ByteVector, previousPacket?: ByteVector,
+  ): number {
+    if (index === 0) {
+      this._metadataEnded = false;
+    } else {
+      const flagOffset = index === 1 ? 13 : 0;
+      if (previousPacket && previousPacket.length > flagOffset && (previousPacket.get(flagOffset) & 0x80) !== 0) {
+        this._metadataEnded = true;
+      }
     }
-    return super.maxPacketAssemblySize(index, identification);
+    return this._metadataEnded
+      ? super.maxPacketAssemblySize(index, identification, previousPacket)
+      : MAX_OGG_FLAC_METADATA_PACKET_SIZE;
   }
 
   /**
@@ -146,10 +164,6 @@ export class OggFlacFile extends OggFile {
       return;
     }
 
-    // Bytes 5–6: major/minor version
-    // Bytes 7–8: number of header packets (2 bytes BE)
-    const numHeaderPackets = headerPacket.toUShort(7, true);
-
     // Bytes 9–12: "fLaC"
     if (!headerPacket.containsAt(FLAC_STREAMINFO_MAGIC, 9)) {
       this._valid = false;
@@ -170,7 +184,7 @@ export class OggFlacFile extends OggFile {
 
     // STREAMINFO counts as the first metadata block. Check the cap before each lookup.
     let lastBlock = (headerPacket.get(13) & 0x80) !== 0;
-    for (let i = 1; i <= numHeaderPackets && !lastBlock; i++) {
+    for (let i = 1; !lastBlock; i++) {
       if (i >= MAX_OGG_FLAC_METADATA_BLOCK_COUNT) {
         this._valid = false;
         return;

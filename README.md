@@ -298,6 +298,8 @@ const format2 = await detectByContent(stream);            // null | format strin
 
 All format readers support an in-memory `ByteVectorStream`. With that stream, audio data is passed in as a `Uint8Array`, and the modified data is available as a `Uint8Array`. To batch edits on a writable stream without repeatedly moving unchanged audio data, open a `DeferredWriteStream` over it and call `commit()` after saving.
 
+As in native TagLib, calling `clear()` or `truncate()` on a `DeferredWriteStream` preserves its logical cursor.
+
 ```ts
 import { ByteVectorStream } from "@dantheman827/taglib-ts/toolkit/byteVectorStream.js";
 import { ByteVector } from '@dantheman827/taglib-ts/byteVector.js';

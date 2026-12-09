@@ -767,7 +767,7 @@ export class FlacFile extends File {
         // Ignore duplicate Vorbis Comment blocks
       } else if (blockType === BlockType.Picture) {
         const pic = FlacPicture.parse(data);
-        this._pictures.push(pic);
+        if (pic.isValid) this._pictures.push(pic);
         // Don't store picture blocks in _blocks – they're managed separately
       } else if (blockType === BlockType.Padding) {
         // Skip padding blocks

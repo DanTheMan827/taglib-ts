@@ -16,6 +16,29 @@ async function openFlacFile(
 }
 
 describe("FLAC", () => {
+  it("discards malformed picture blocks when opening and saving a FLAC file", async () => {
+    // TypeScript-only test; native FLAC::File::scan retains only pictures whose parse succeeds.
+    const original = new ByteVector(readTestData("sinewave.flac"));
+    const firstBlockEnd = 8 + original.toUInt(5, 3);
+    const picture = ByteVector.fromSize(36);
+    picture.set(0, 6);
+    picture.set(3, 32);
+    for (let i = 8; i < 12; ++i) picture.set(i, 0xff);
+    const data = original.mid(0, firstBlockEnd);
+    data.append(picture);
+    data.append(original.mid(firstBlockEnd));
+    const stream = new ByteVectorStream(data);
+    const file = await FlacFile.open(stream);
+    expect(file.isValid).toBe(true);
+    expect(file.pictureList).toEqual([]);
+    expect(file.audioProperties()?.lengthInMilliseconds).toBe(3550);
+    expect(await file.save()).toBe(true);
+    const reread = await FlacFile.open(stream);
+    expect(reread.isValid).toBe(true);
+    expect(reread.pictureList).toEqual([]);
+    expect(reread.audioProperties()?.lengthInMilliseconds).toBe(3550);
+  });
+
   it("should read silence file", async () => {
     // TypeScript-only test
     const f = await openFlacFile("silence-44-s.flac");

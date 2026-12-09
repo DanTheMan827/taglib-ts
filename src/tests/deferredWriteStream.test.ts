@@ -32,6 +32,32 @@ class CountingStream extends ByteVectorStream {
 }
 
 describe("DeferredWriteStream", () => {
+  it("preserves the logical cursor when clearing underlying stream flags", async () => {
+    // TypeScript-only test; native DeferredWriteStream::clear preserves tell().
+    const base = new ByteVectorStream(ByteVector.fromString("abcdef"));
+    const stream = await DeferredWriteStream.open(base);
+    await stream.seek(4);
+    await stream.clear();
+    expect(await stream.tell()).toBe(4);
+    await stream.writeBlock(ByteVector.fromString("X"));
+    expect(await stream.commit()).toBe(true);
+    expect(base.data().toString()).toBe("abcdXf");
+  });
+
+  it.each([2, 6, 8])("preserves the logical cursor when truncating to %i bytes", async length => {
+    // TypeScript-only test; native DeferredWriteStream::truncate preserves tell().
+    const base = new ByteVectorStream(ByteVector.fromString("abcdef"));
+    const stream = await DeferredWriteStream.open(base);
+    await stream.seek(4);
+    await stream.truncate(length);
+    expect(await stream.tell()).toBe(4);
+    expect(await stream.length()).toBe(length);
+    await stream.writeBlock(ByteVector.fromString("X"));
+    expect(await stream.commit()).toBe(true);
+    const expected = length === 2 ? "ab\0\0X" : length === 6 ? "abcdXf" : "abcdXf\0\0";
+    expect(base.data().toString()).toBe(expected);
+  });
+
   it("matches immediate editing after deterministic mixes of edits", async () => {
     // C++: TestDeferredWriteStream::testRandomEditsMatchByteVectorStream (4accfdaf).
     for (let seed = 0; seed < 30; seed++) {

@@ -62,10 +62,9 @@ export class DeferredWriteStream extends IOStream {
     this.position = Math.max(0, base + offset);
   }
 
-  /** Clear the underlying stream's flags and reset the overlay position. */
+  /** Clear the underlying stream's flags without changing the logical cursor. */
   async clear(): Promise<void> {
     await this.stream.clear();
-    this.position = 0;
   }
 
   /** @inheritdoc */
@@ -93,10 +92,9 @@ export class DeferredWriteStream extends IOStream {
     this.position = this.total;
   }
 
-  /** @inheritdoc */
+  /** Resize the logical file without changing its cursor, matching native TagLib. */
   async truncate(length: number): Promise<void> {
     if (length !== this.total) this.replace(length, Math.max(0, this.total - length));
-    this.position = Math.min(this.position, this.total);
   }
 
   /** Returns whether edits have not been committed. */
