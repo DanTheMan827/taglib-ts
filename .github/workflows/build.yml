@@ -226,6 +226,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && needs.version.outputs.version != ''
     permissions:
       contents: write
+      id-token: write  # npm trusted publishing (OIDC) + provenance
 
     steps:
       - name: Setup Node.js
@@ -233,6 +234,9 @@ jobs:
         with:
           node-version: 'lts/*'
           registry-url: 'https://registry.npmjs.org'
+
+      - name: Update npm (trusted publishing needs npm >= 11.5.1)
+        run: npm install -g npm@latest && npm --version
 
       - name: Download package .tgz from CI
         uses: actions/download-artifact@v8
@@ -271,4 +275,3 @@ jobs:
         env:
           TARBALL: ${{ steps.tarball.outputs.file }}
           NPM_TAG: ${{ needs.version.outputs.npm-tag }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
