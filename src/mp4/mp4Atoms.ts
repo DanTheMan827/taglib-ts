@@ -10,7 +10,7 @@ import { type offset_t, Position } from "../toolkit/types.js";
 const CONTAINERS = new Set([
   "moov", "udta", "mdia", "meta", "ilst",
   "stbl", "minf", "moof", "traf", "trak",
-  "stsd", "stem",
+  "stsd", "stem", "mvex",
 ]);
 
 const META_CHILDREN_NAMES = new Set(["hdlr", "ilst", "mhdr", "ctry", "lang"]);

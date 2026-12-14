@@ -29,16 +29,16 @@ const ADDITIONAL_CODECS = new Map<string, Mp4Codec>([
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Sum total payload length (excluding atom headers) of all "mdat" atoms in the tree. */
-function calculateMdatLength(atoms: Mp4Atom[]): number {
+/** Sum media-data lengths; include atom headers for native fragment bitrate parity. */
+function calculateMdatLength(atoms: Mp4Atom[], includeHeaders: boolean): number {
   let total = 0;
   for (const atom of atoms) {
     if (atom.length === 0) return 0;
     if (atom.name === "mdat") {
-      const payload = atom.length - atom.headerSize;
+      const payload = atom.length - (includeHeaders ? 0 : atom.headerSize);
       if (payload > 0) total += payload;
     }
-    total += calculateMdatLength(atom.children);
+    total += calculateMdatLength(atom.children, includeHeaders);
   }
   return total;
 }
@@ -156,12 +156,72 @@ export class Mp4Properties extends AudioProperties {
       }
     }
 
+    const needsFragmentDuration = length === 0;
+    if (needsFragmentDuration) {
+      // The movie extends duration uses the movie clock, not the track clock.
+      const mehd = moov.find("mvex", "mehd");
+      if (mehd) {
+        await stream.seek(mehd.offset);
+        data = await stream.readBlock(mehd.length);
+        if (data.length >= 16) {
+          const mehdVersion = data.get(8);
+          if (mehdVersion === 1 && data.length >= 20) {
+            length = Number(data.toLongLong(12));
+          } else if (mehdVersion === 0) {
+            length = data.toUInt(12);
+          }
+
+          unit = 0;
+          const mvhd = moov.find("mvhd");
+          if (mvhd) {
+            await stream.seek(mvhd.offset);
+            data = await stream.readBlock(mvhd.length);
+            const timescalePos = data.length >= 12 && data.get(8) === 1 ? 28 : 20;
+            if (data.length >= timescalePos + 4) {
+              unit = data.toUInt(timescalePos);
+            }
+          }
+          if (unit === 0) unit = 1000;
+        }
+      }
+    }
+
+    if (length === 0) {
+      // Native TagLib uses the first root segment index and sums complete records.
+      const sidx = atoms.atoms.find(atom => atom.name === "sidx");
+      if (sidx) {
+        await stream.seek(sidx.offset);
+        data = await stream.readBlock(sidx.length);
+        if (data.length >= 32) {
+          const entryCountPos = data.get(8) === 0 ? 30 : 38;
+          const entryPos = entryCountPos + 2;
+          if (data.length >= entryPos) {
+            const entryCount = data.toUShort(entryCountPos);
+            let total = 0;
+            for (let i = 0, pos = entryPos; i < entryCount && pos + 12 <= data.length; i++, pos += 12) {
+              total += data.toUInt(pos + 4);
+            }
+            if (total > 0) {
+              unit = data.toUInt(16);
+              length = total;
+            }
+          }
+        }
+      }
+    }
+
     if (unit > 0 && length > 0) {
       const lengthMs = (length * 1000) / unit;
       if (lengthMs > 0 && lengthMs < 0x7fffffff) {
         this._lengthMs = Math.trunc(lengthMs + 0.5);
       }
     }
+
+    /** Preserve the existing ordinary-MP4 estimate; match native for the new fragment path. */
+    const estimatedBitrate = (roundOrdinary: boolean): number => {
+      const estimate = (calculateMdatLength(atoms.atoms, needsFragmentDuration) * 8) / this._lengthMs;
+      return !needsFragmentDuration && roundOrdinary ? Math.round(estimate) : Math.trunc(estimate);
+    };
 
     // Read codec from stsd
     const stsd = trak.find("mdia", "minf", "stbl", "stsd");
@@ -208,9 +268,7 @@ export class Mp4Properties extends AudioProperties {
             if (bitrateValue !== 0 || this._lengthMs <= 0) {
               this._bitrate = Math.round(bitrateValue / 1000);
             } else {
-              this._bitrate = Math.round(
-                (calculateMdatLength(atoms.atoms) * 8) / this._lengthMs,
-              );
+              this._bitrate = estimatedBitrate(true);
             }
           }
         }
@@ -227,9 +285,7 @@ export class Mp4Properties extends AudioProperties {
         this._sampleRate = data.toUInt(84);
 
         if (this._bitrate === 0 && this._lengthMs > 0) {
-          this._bitrate = Math.round(
-            (calculateMdatLength(atoms.atoms) * 8) / this._lengthMs,
-          );
+          this._bitrate = estimatedBitrate(true);
         }
       }
     } else if (data.length >= 50) {
@@ -253,7 +309,7 @@ export class Mp4Properties extends AudioProperties {
       }
 
       if (this._bitrate === 0 && this._lengthMs > 0) {
-        this._bitrate = Math.trunc((calculateMdatLength(atoms.atoms) * 8) / this._lengthMs);
+        this._bitrate = estimatedBitrate(false);
       }
     }
 

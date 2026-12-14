@@ -46,6 +46,16 @@ async function openMutableMp4File(filename: string): Promise<{ file: Mp4File; st
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("testFragmentedDuration", async () => {
+    // C++: test_mp4.cpp – TestMP4::testFragmentedDuration
+    const file = await openMp4File("fmp4.m4a");
+    const props = file.audioProperties();
+    expect(props).not.toBeNull();
+    expect(props!.lengthInMilliseconds).toBe(5000);
+    expect(props!.channels).toBe(2);
+    expect(props!.sampleRate).toBe(48000);
+  });
+
   it("round-trips a large Apple Music catalog ID as a signed 64-bit item", async () => {
     // C++: test_mp4.cpp – TestMP4::testMiscItems
     const { file, stream } = await openMutableMp4File("no-tags.m4a");

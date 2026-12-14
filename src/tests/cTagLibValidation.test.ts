@@ -1286,6 +1286,65 @@ describeIfC("Exact native audio properties after range checking", () => {
   }
 });
 
+describeIfC("Fragmented MP4 native duration parity", () => {
+  it("keeps fragmented MP4 output bytes identical after a tag write", async () => {
+    // TypeScript-only test
+    const native = tagWithC("fmp4.m4a", ".m4a", "m4a");
+    const ts = await tagWithTS("fmp4.m4a", ".m4a", { picture: true });
+    expect(Buffer.from(ts).equals(Buffer.from(native))).toBe(true);
+  });
+
+  it("matches native bitrate estimation when fragmented AAC has no nominal bitrate", async () => {
+    // TypeScript-only test
+    // The upstream fixture with an AAC esds descriptor and padded mdat.
+    const bytes = readTestData("fmp4-zero-nominal.m4a");
+    const native = validateWithC(bytes, ".m4a");
+    const ref = await FileRef.fromByteArray(bytes, "fmp4-zero-nominal.m4a");
+    expect(native.valid).toBe(true);
+    expect(native.durationMs).toBe(5000);
+    expect(native.bitrate).toBe(128);
+    expect(ref.audioProperties()?.lengthInMilliseconds).toBe(native.durationMs);
+    expect(ref.audioProperties()?.bitrate).toBe(native.bitrate);
+  });
+
+  it("matches native with agreeing and conflicting fragment durations", async () => {
+    // TypeScript-only test
+    const original = Buffer.from(readTestData("fmp4.m4a"));
+    const conflicting = Buffer.from(original);
+    const mvhd = conflicting.indexOf("mvhd") - 4;
+    const mehd = conflicting.indexOf("mehd") - 4;
+    conflicting.writeUInt32BE(2000, mvhd + 20);
+    conflicting.writeUInt32BE(7000, mehd + 12);
+
+    const sidxOnly = Buffer.from(original);
+    const sidx = sidxOnly.indexOf("sidx") - 4;
+    sidxOnly.writeUInt32BE(0, mehd + 12);
+    sidxOnly.fill(0, sidx + 8, sidx + sidxOnly.readUInt32BE(sidx));
+    sidxOnly[sidx + 8] = 1;
+    sidxOnly.writeUInt32BE(1000, sidx + 16);
+    sidxOnly.writeUInt16BE(2, sidx + 38);
+    sidxOnly.writeUInt32BE(1, sidx + 40);
+    sidxOnly.writeUInt32BE(2000, sidx + 44);
+    sidxOnly.writeUInt32BE(1, sidx + 52);
+    sidxOnly.writeUInt32BE(3500, sidx + 56);
+
+    for (const [bytes, duration] of [
+      [original, 5000], [conflicting, 3500], [sidxOnly, 5500],
+    ] as const) {
+      const native = validateWithC(bytes, ".m4a");
+      const ref = await FileRef.fromByteArray(bytes, "fmp4.m4a");
+      const props = ref.audioProperties();
+      expect(native.valid).toBe(true);
+      expect(native.durationMs).toBe(duration);
+      expect(props?.lengthInMilliseconds).toBe(native.durationMs);
+      expect(props?.lengthInSeconds).toBe(Math.trunc(duration / 1000));
+      expect(props?.channels).toBe(native.channels);
+      expect(props?.sampleRate).toBe(native.sampleRate);
+      expect(props?.bitrate).toBe(native.bitrate);
+    }
+  });
+});
+
 describeIfC("XM tracker compatibility", () => {
   it("reads metadata when the tracker left the sample header size unspecified", async () => {
     // C++: XM::File::read() in xmfile.cpp (upstream 94f7b5af).
