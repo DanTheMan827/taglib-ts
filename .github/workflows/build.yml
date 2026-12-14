@@ -144,8 +144,16 @@ jobs:
 
       - name: Make validators executable
         run: chmod +x validator/build/taglib_validate validator/build/tag_with_c_full
+        
+      - name: node_modules
+        id: cache-node-modules
+        uses: actions/cache@v5
+        with:
+          path: ./node_modules
+          key: node-modules-${{ runner.os }}-${{ matrix.node-version }}-${{ hashFiles('./package.json', 'package-lock.json') }}
 
       - name: Install dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Set package version
