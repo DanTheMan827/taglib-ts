@@ -127,17 +127,30 @@ class StreamPropertiesObject implements BaseObject {
 class ContentDescriptionObject implements BaseObject {
   data = new ByteVector();
   guid(): ByteVector { return contentDescriptionGuid; }
-  async parse(file: AsfFile): Promise<void> {
+  async parse(file: AsfFile, size: bigint): Promise<void> {
+    const start = await file.tell();
+    const remaining = await file.fileLength() - start;
+    if (size < 34n || remaining < 0 || size - 24n > BigInt(remaining)) {
+      file.setFileInvalid();
+      return;
+    }
+    const end = start + Number(size - 24n);
     const titleLength = (await readWORD(file)).value;
     const artistLength = (await readWORD(file)).value;
     const copyrightLength = (await readWORD(file)).value;
     const commentLength = (await readWORD(file)).value;
     const ratingLength = (await readWORD(file)).value;
+    const total = titleLength + artistLength + copyrightLength + commentLength + ratingLength;
+    if (BigInt(total) > size - 34n) {
+      file.setFileInvalid();
+      return;
+    }
     file._tag!.title = await readString(file, titleLength);
     file._tag!.artist = await readString(file, artistLength);
     file._tag!.copyright = await readString(file, copyrightLength);
     file._tag!.comment = await readString(file, commentLength);
     file._tag!.rating = await readString(file, ratingLength);
+    await file.seek(end);
   }
   render(file: AsfFile): ByteVector {
     const v1 = renderString(file._tag!.title);

@@ -104,7 +104,7 @@ export class S3mFile extends File {
    * @returns `true` on success, `false` if the file is read-only.
    */
   async save(): Promise<boolean> {
-    if (this.readOnly) return false;
+    if (this.readOnly || !this.isValid) return false;
 
     // Write title
     await this.seek(0);
@@ -130,6 +130,7 @@ export class S3mFile extends File {
 
     await this.seek(channels, Position.Current);
 
+    const fileLength = await this.fileLength();
     const lines = this._tag.comment.split("\n");
 
     for (let i = 0; i < sampleCount; i++) {
@@ -137,7 +138,9 @@ export class S3mFile extends File {
       const offsetData = await this.readBlock(2);
       if (offsetData.length < 2) return false;
       const instrumentOffset = offsetData.toUShort(0, false);
-      await this.seek((instrumentOffset << 4) + 48);
+      const nameOffset = instrumentOffset * 16 + 48;
+      if (nameOffset + 28 > fileLength) return false;
+      await this.seek(nameOffset);
 
       const name = i < lines.length ? lines[i] : "";
       await this.writeBlock(padString(name, 27));

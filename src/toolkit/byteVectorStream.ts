@@ -6,6 +6,9 @@ import { ByteVector } from "../byteVector.js";
 import { type offset_t, Position } from "./types.js";
 import { IOStream } from "./ioStream.js";
 
+/** Maximum length representable by the native ByteVector. */
+const MAX_LENGTH = 0xffffffff;
+
 /**
  * An in-memory {@link IOStream} backed by a {@link ByteVector}. Useful for
  * reading and writing tag metadata without touching the filesystem, or for
@@ -73,9 +76,8 @@ export class ByteVectorStream extends IOStream {
    * @param data - The bytes to write.
    */
   async writeBlock(data: ByteVector): Promise<void> {
-    if (data.length === 0) {
-      return;
-    }
+    if (!Number.isSafeInteger(this._position) || this._position < 0 ||
+      this._position > MAX_LENGTH - data.length) return;
 
     const end = this._position + data.length;
     if (end > this._data.length) {
@@ -132,9 +134,10 @@ export class ByteVectorStream extends IOStream {
    * @param length - Number of bytes to remove.
    */
   async removeBlock(start: offset_t, length: number): Promise<void> {
-    if (start >= this._data.length || length <= 0) {
-      return;
-    }
+    if (!Number.isSafeInteger(start) || start < 0 || start > this._data.length ||
+      Number.isNaN(length) || length < 0) return;
+
+    length = Math.min(Math.trunc(length), this._data.length - start);
 
     const beforeLen = start;
     const afterStart = start + length;
@@ -151,11 +154,7 @@ export class ByteVectorStream extends IOStream {
 
     this._data = new ByteVector(newArr);
 
-    if (this._position > start && this._position < start + length) {
-      this._position = start;
-    } else if (this._position >= start + length) {
-      this._position -= length;
-    }
+    this._position = newSize;
   }
 
   /** Returns `false` — ByteVectorStream is always writable. */
@@ -177,13 +176,13 @@ export class ByteVectorStream extends IOStream {
   async seek(offset: offset_t, position: Position = Position.Beginning): Promise<void> {
     switch (position) {
       case Position.Beginning:
-        this._position = Math.max(0, offset);
+        this._position = offset;
         break;
       case Position.Current:
-        this._position = Math.max(0, this._position + offset);
+        this._position = this._position + offset;
         break;
       case Position.End:
-        this._position = Math.max(0, this._data.length + offset);
+        this._position = this._data.length + offset;
         break;
     }
   }
@@ -204,16 +203,13 @@ export class ByteVectorStream extends IOStream {
   }
 
   /**
-   * Truncates or zero-extends the stream to exactly `length` bytes. If the
-   * current position exceeds the new length, it is clamped.
+   * Truncates or zero-extends the stream, preserving the logical cursor.
    *
    * @param length - The desired stream length in bytes.
    */
   async truncate(length: offset_t): Promise<void> {
+    if (!Number.isSafeInteger(length) || length < 0 || length > MAX_LENGTH) return;
     this._data.resize(length);
-    if (this._position > length) {
-      this._position = length;
-    }
   }
 
   // ---------------------------------------------------------------------------

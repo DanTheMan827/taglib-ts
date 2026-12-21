@@ -1,6 +1,7 @@
 /** @packageDocumentation DSF (DSD Stream File) format handler. */
 import { ByteVector, StringType } from "../byteVector.js";
 import { File } from "../file.js";
+import { PropertyMap } from "../toolkit/propertyMap.js";
 import { Tag } from "../tag.js";
 import { ReadStyle } from "../toolkit/types.js";
 import type { IOStream } from "../toolkit/ioStream.js";
@@ -92,12 +93,17 @@ export class DsfFile extends File {
     return this._properties;
   }
 
+  /** @inheritdoc */
+  override setProperties(properties: PropertyMap): PropertyMap {
+    return this._tag?.setProperties(properties) ?? properties;
+  }
+
   /**
    * Writes all pending tag changes back to the underlying stream.
    * @returns `true` on success, `false` if the file is read-only or has no tag.
    */
   async save(): Promise<boolean> {
-    if (this.readOnly) return false;
+    if (this.readOnly || !this.isValid) return false;
     if (!this._tag) return false;
 
     if (this._tag.isEmpty) {
@@ -223,6 +229,20 @@ export class DsfFile extends File {
       this._properties = new DsfProperties(await this.readBlock(fmtHeaderSize), readStyle);
     } else {
       this._properties = null;
+    }
+
+    // Only metadata after the complete data chunk may be rewritten by save().
+    await this.seek(80);
+    if ((await this.readBlock(4)).toString(StringType.Latin1) !== "data") {
+      this._valid = false;
+      return;
+    }
+    const size = (await this.readBlock(8)).toULongLong(false);
+    const end = 80n + size;
+    if (size < 12n || end > BigInt(this._fileSize) ||
+      (this._metadataOffset !== 0 && BigInt(this._metadataOffset) < end)) {
+      this._valid = false;
+      return;
     }
 
     // ID3v2 tag

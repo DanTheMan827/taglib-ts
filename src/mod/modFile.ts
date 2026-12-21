@@ -96,7 +96,7 @@ export class ModFile extends File {
    * @returns `true` on success, `false` if the file is read-only.
    */
   async save(): Promise<boolean> {
-    if (this.readOnly) return false;
+    if (this.readOnly || !this.isValid) return false;
 
     // Write title
     await this.seek(0);

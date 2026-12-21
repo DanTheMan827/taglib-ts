@@ -4,6 +4,32 @@ import { ByteVectorStream } from "../toolkit/byteVectorStream.js";
 import { Position } from "../toolkit/types.js";
 
 describe("ByteVectorStream", () => {
+  it("testOutOfBoundsPosition", async () => {
+    // C++: test_bytevectorstream.cpp – TestByteVectorStream::testOutOfBoundsPosition
+    const stream = new ByteVectorStream(ByteVector.fromString("abcd"));
+    await stream.seek(10);
+    expect((await stream.readBlock(2)).isEmpty).toBe(true);
+    expect(await stream.tell()).toBe(10);
+    await stream.seek(-2, Position.End);
+    await stream.seek(-4, Position.Current);
+    expect((await stream.readBlock(2)).isEmpty).toBe(true);
+    await stream.removeBlock(5, 1);
+    expect(stream.data().toString()).toBe("abcd");
+    await stream.removeBlock(1, 8);
+    expect(stream.data().toString()).toBe("a");
+    expect(await stream.tell()).toBe(1);
+  });
+
+  it("preserves the cursor when truncating and zero-fills a subsequent write", async () => {
+    // TypeScript-only test
+    const stream = new ByteVectorStream(ByteVector.fromString("abcd"));
+    await stream.seek(3);
+    await stream.truncate(1);
+    expect(await stream.tell()).toBe(3);
+    await stream.writeBlock(ByteVector.fromString("Z"));
+    expect(stream.data().data).toEqual(Uint8Array.of(97, 0, 0, 90));
+  });
+
   it("should initialize with data", () => {
     // TypeScript-only test
     const v = ByteVector.fromString("abcd", StringType.Latin1);

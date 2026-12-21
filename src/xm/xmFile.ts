@@ -107,7 +107,7 @@ export class XmFile extends File {
    * @returns `true` on success, `false` if the file is read-only.
    */
   async save(): Promise<boolean> {
-    if (this.readOnly) return false;
+    if (this.readOnly || !this.isValid) return false;
 
     // Write title
     await this.seek(17);
@@ -130,7 +130,9 @@ export class XmFile extends File {
     const patternCount = patternCountData.toUShort(0, false);
     const instrumentCount = instrumentCountData.toUShort(0, false);
 
+    const fileLength = await this.fileLength();
     let pos = 60 + headerSize;
+    if (pos > fileLength) return false;
 
     // Skip patterns
     for (let i = 0; i < patternCount; i++) {
@@ -146,6 +148,7 @@ export class XmFile extends File {
       const dataSize = dsData.toUShort(0, false);
 
       pos += patternHeaderLength + dataSize;
+      if (pos > fileLength) return false;
     }
 
     const lines = this._tag.comment.split("\n");
@@ -159,8 +162,9 @@ export class XmFile extends File {
       if (instrumentHeaderSize < 4) return false;
 
       // Write instrument name
-      await this.seek(pos + 4);
       const nameLen = Math.min(22, instrumentHeaderSize - 4);
+      if (pos + 4 + nameLen > fileLength) return false;
+      await this.seek(pos + 4);
       if (i < lines.length) {
         await this.writeBlock(padString(lines[i], nameLen));
       } else {
@@ -186,6 +190,7 @@ export class XmFile extends File {
       }
 
       pos += instrumentHeaderSize;
+      if (pos > fileLength) return false;
 
       for (let j = 0; j < sampleCount; j++) {
         if (sampleHeaderSize > 4) {
@@ -195,8 +200,9 @@ export class XmFile extends File {
           sampleDataSize += slData.toUInt(0, false);
 
           if (sampleHeaderSize > 18) {
-            await this.seek(pos + 18);
             const sz = Math.min(sampleHeaderSize - 18, 22);
+            if (pos + 18 + sz > fileLength) return false;
+            await this.seek(pos + 18);
             if (sampleNameIndex < lines.length) {
               await this.writeBlock(padString(lines[sampleNameIndex++], sz));
             } else {
@@ -206,9 +212,11 @@ export class XmFile extends File {
           }
         }
         pos += sampleHeaderSize;
+        if (pos > fileLength) return false;
       }
       // The instrument’s sample data follows all of its headers.
       pos += sampleDataSize;
+      if (pos > fileLength) return false;
     }
 
     return true;
