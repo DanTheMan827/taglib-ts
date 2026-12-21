@@ -205,26 +205,22 @@ export class NeroChapters extends Mp4ChapterHolder {
       const udtaPath = atoms.path("moov", "udta");
       if (udtaPath.length === 2) {
         // udta exists – insert chpl at the beginning of udta's content
-        const insertOffset = udtaPath[udtaPath.length - 1].offset + 8;
+        const parent = udtaPath[udtaPath.length - 1];
+        const insertOffset = parent.offset + parent.headerSize;
         await stream.insert(chplAtom, insertOffset, 0);
-
-        const updatedAtoms = await parseAtoms(stream);
-        const updatedUdtaPath = updatedAtoms.path("moov", "udta");
-        await updateParentSizes(stream, updatedUdtaPath, chplAtom.length);
-        await updateChunkOffsets(stream, updatedAtoms, chplAtom.length, insertOffset);
+        await updateParentSizes(stream, udtaPath, chplAtom.length);
+        await updateChunkOffsets(stream, atoms, chplAtom.length, insertOffset);
       } else {
         // No udta – insert udta + chpl at the beginning of moov's content
         const udtaAtom = renderAtom("udta", chplAtom);
         const moovPath = atoms.path("moov");
         if (moovPath.length === 0) return false;
 
-        const insertOffset = moovPath[moovPath.length - 1].offset + 8;
+        const parent = moovPath[moovPath.length - 1];
+        const insertOffset = parent.offset + parent.headerSize;
         await stream.insert(udtaAtom, insertOffset, 0);
-
-        const updatedAtoms = await parseAtoms(stream);
-        const updatedMoovPath = updatedAtoms.path("moov");
-        await updateParentSizes(stream, updatedMoovPath, udtaAtom.length);
-        await updateChunkOffsets(stream, updatedAtoms, udtaAtom.length, insertOffset);
+        await updateParentSizes(stream, moovPath, udtaAtom.length);
+        await updateChunkOffsets(stream, atoms, udtaAtom.length, insertOffset);
       }
     }
 

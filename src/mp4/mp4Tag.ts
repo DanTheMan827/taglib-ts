@@ -1409,7 +1409,8 @@ export class Mp4Tag extends Tag {
       data = renderAtom("udta", data);
     }
 
-    const offset = path[path.length - 1].offset + 8;
+    const parent = path[path.length - 1];
+    const offset = parent.offset + parent.headerSize;
     await this._stream.insert(data, offset, 0);
     await this.updateParents(path, data.length);
     await this.updateOffsets(data.length, offset);

@@ -4,6 +4,7 @@ import { Mp4Atoms } from "../mp4/mp4Atoms.js";
 import { renderAtom, updateParentSizes } from "../mp4/mp4AtomHelpers.js";
 import { describe, expect, it, vi } from "vitest";
 import { Mp4CoverArtFormat, Mp4Item } from "../mp4/mp4Tag.js";
+import { NeroChapters } from "../mp4/mp4NeroChapters.js";
 import { Mp4File } from "../mp4/mp4File.js";
 import { Mp4Codec } from "../mp4/mp4Properties.js";
 import type { Mp4Chapter } from "../mp4/mp4Chapter.js";
@@ -59,11 +60,102 @@ function withMvhdVersion1(data: ByteVector, moovOffset: number, mvhdOffset: numb
   return result;
 }
 
+/** Expand the movie and (optionally) its user-data header without moving media. */
+function noTagsWith64BitMoov(removeUdta: boolean): ByteVector {
+  const data = ByteVector.fromByteArray(readTestData("no-tags.m4a"));
+  expect(data.length).toBe(2898);
+  expect(data.mid(1497, 8).data).toEqual(Uint8Array.from([0, 0, 5, 8, 109, 111, 111, 118]));
+  expect(data.mid(2777, 8).data).toEqual(Uint8Array.from([0, 0, 0, 8, 117, 100, 116, 97]));
+  const result = data.mid(0, 1497);
+  result.append(ByteVector.fromUInt(1));
+  result.append(ByteVector.fromString("moov"));
+  result.append(ByteVector.fromLongLong(BigInt(16 + 2777 - 1505 + (removeUdta ? 0 : 16))));
+  result.append(data.mid(1505, 2777 - 1505));
+  if (!removeUdta) {
+    result.append(ByteVector.fromUInt(1));
+    result.append(ByteVector.fromString("udta"));
+    result.append(ByteVector.fromLongLong(16n));
+  }
+  result.append(data.mid(2785));
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("testSaveNewWith64BitParents", async () => {
+    // C++: test_mp4.cpp – TestMP4::testSaveNewWith64BitParents
+    for (const removeUdta of [false, true]) {
+      const stream = new ByteVectorStream(noTagsWith64BitMoov(removeUdta));
+      const file = await Mp4File.open(stream);
+      expect(file.isValid).toBe(true);
+      expect(file.hasMP4Tag()).toBe(false);
+      file.tag()!.title = "Title";
+      expect(await file.save()).toBe(true);
+      // Output hashes from native TagLib 08df116 with the same input and edits.
+      expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(removeUdta
+        ? "22b0b848e511f1d171d2949836c81dc1747c8e5f9a8cf132d087e1ce6144c64d"
+        : "0b6f67dd3356e92f3005dd8870e886cfb52958c6aaf321bb5ab40c05e9d9adaf");
+      const reopened = await Mp4File.open(stream);
+      expect(reopened.isValid).toBe(true);
+      expect(reopened.tag()!.title).toBe("Title");
+      expect(reopened.audioProperties()!.lengthInMilliseconds).toBe(3708);
+      const atoms = await Mp4Atoms.create(stream);
+      expect(atoms.find("moov", "udta", "meta", "ilst")).not.toBeNull();
+      expect(atoms.find("moov")!.offset).toBe(1497);
+      expect(atoms.find("moov")!.length).toBe(await stream.length() - 1497 - 113);
+    }
+  });
+
+  it("testChapterListWriteWith64BitParents", async () => {
+    // C++: test_mp4.cpp – TestMP4::testChapterListWriteWith64BitParents
+    for (const removeUdta of [false, true]) {
+      const stream = new ByteVectorStream(noTagsWith64BitMoov(removeUdta));
+      const file = await Mp4File.open(stream);
+      expect(file.isValid).toBe(true);
+      file.setNeroChapters([{ title: "Introduction", startTime: 0 }, { title: "Conclusion", startTime: 60000 }]);
+      expect(await file.save()).toBe(true);
+      // Output hashes from native TagLib 08df116 with the same input and edits.
+      expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(removeUdta
+        ? "fd155758374376fb95f7f2970d237deb96dc7300143091b3fc184498f8f91e5a"
+        : "ef6b27b68305c37e0b9fa8fa3a8f3b78be528452b26e3e3ebf69e9b50031423e");
+      const reopened = await Mp4File.open(stream);
+      expect(reopened.isValid).toBe(true);
+      expect(reopened.audioProperties()!.lengthInMilliseconds).toBe(3708);
+      const chapters = await reopened.neroChapters();
+      expect(chapters).toHaveLength(2);
+      expect(chapters[1].title).toBe("Conclusion");
+    }
+  });
+
+  it("inserts Nero chapters directly after either extended parent header", async () => {
+    // TypeScript-only test
+    for (const removeUdta of [false, true]) {
+      const stream = new ByteVectorStream(noTagsWith64BitMoov(removeUdta));
+      const before = await Mp4Atoms.create(stream);
+      const parent = removeUdta ? before.find("moov") : before.find("moov", "udta");
+      expect(parent!.headerSize).toBe(16);
+      expect(before.find("moov", "udta") === null).toBe(removeUdta);
+      const writer = new NeroChapters();
+      writer.setChapters([{ title: "Introduction", startTime: 0 }, { title: "Conclusion", startTime: 60000 }]);
+      expect(await writer.write(stream)).toBe(true);
+      // Output hashes from native TagLib 08df116 with the same input and edits.
+      expect(createHash("sha256").update(stream.data().data).digest("hex")).toBe(removeUdta
+        ? "faae48d36132b83f3201fd24a34cddf67215354a044cbc3787986248993a027b"
+        : "86450f8528545ed0c3008f4afed80d1a0ac46d54cc9770eedfce18695a31f444");
+      const after = await Mp4Atoms.create(stream);
+      const added = removeUdta ? after.find("moov", "udta") : after.find("moov", "udta", "chpl");
+      expect(added!.offset).toBe(parent!.offset + 16);
+      const reopened = await Mp4File.open(stream);
+      expect(reopened.isValid).toBe(true);
+      expect(await reopened.neroChapters()).toEqual([
+        { title: "Introduction", startTime: 0 }, { title: "Conclusion", startTime: 60000 },
+      ]);
+    }
+  });
+
   it("testDurationMvhdVersion1", async () => {
     // C++: test_mp4.cpp – TestMP4::testDurationMvhdVersion1
     const ordinary = ByteVector.fromByteArray(readTestData("has-tags.m4a"));
