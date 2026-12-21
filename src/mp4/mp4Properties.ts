@@ -149,7 +149,12 @@ export class Mp4Properties extends AudioProperties {
       if (mvhd) {
         await stream.seek(mvhd.offset);
         data = await stream.readBlock(mvhd.length);
-        if (data.length >= 24 + 4) {
+        if (data.get(8) === 1) {
+          if (data.length >= 40) {
+            unit = data.toUInt(28);
+            length = Number(data.toLongLong(32));
+          }
+        } else if (data.length >= 28) {
           unit = data.toUInt(20);
           length = data.toUInt(24);
         }

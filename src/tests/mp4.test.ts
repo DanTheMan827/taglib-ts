@@ -41,11 +41,57 @@ async function openMutableMp4File(filename: string): Promise<{ file: Mp4File; st
   return { file, stream };
 }
 
+/** Expand a regular movie header to version 1 without changing its other fields. */
+function withMvhdVersion1(data: ByteVector, moovOffset: number, mvhdOffset: number): ByteVector {
+  const mvhd = data.mid(mvhdOffset, 108);
+  const result = data.mid(0, moovOffset);
+  const time = ByteVector.fromLongLong(0xe744e200n);
+  result.append(ByteVector.fromUInt(data.toUInt(moovOffset) + 12));
+  result.append(data.mid(moovOffset + 4, mvhdOffset - moovOffset - 4));
+  result.append(ByteVector.fromUInt(120));
+  result.append(ByteVector.fromString("mvhd\x01\x00\x00\x00"));
+  result.append(time);
+  result.append(time);
+  result.append(mvhd.mid(20, 4));
+  result.append(ByteVector.fromLongLong(BigInt(mvhd.toUInt(24))));
+  result.append(mvhd.mid(28));
+  result.append(data.mid(mvhdOffset + 108));
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("testDurationMvhdVersion1", async () => {
+    // C++: test_mp4.cpp – TestMP4::testDurationMvhdVersion1
+    const ordinary = ByteVector.fromByteArray(readTestData("has-tags.m4a"));
+    expect(ordinary.mid(1501, 4).toString()).toBe("mvhd");
+    expect(ordinary.mid(1741, 4).toString()).toBe("mdhd");
+    ordinary.data.fill(0, 1761, 1765);
+    const ordinaryV1 = withMvhdVersion1(ordinary, 1489, 1497);
+    const file = await Mp4File.open(new ByteVectorStream(ordinaryV1));
+    expect(file.audioProperties()).not.toBeNull();
+    expect(file.audioProperties()!.lengthInMilliseconds).toBe(3707);
+    const fragmented = ByteVector.fromByteArray(readTestData("fmp4.m4a"));
+    expect(fragmented.mid(36, 4).toString()).toBe("mvhd");
+    const fragmentV1 = await Mp4File.open(new ByteVectorStream(withMvhdVersion1(fragmented, 24, 32)));
+    expect(fragmentV1.audioProperties()).not.toBeNull();
+    expect(fragmentV1.audioProperties()!.lengthInMilliseconds).toBe(5000);
+  });
+
+  it("keeps the high duration word from a long version 1 movie", async () => {
+    // TypeScript-only test
+    const ordinary = ByteVector.fromByteArray(readTestData("has-tags.m4a"));
+    ordinary.data.fill(0, 1761, 1765);
+    const long = withMvhdVersion1(ordinary, 1489, 1497);
+    long.data.set(ByteVector.fromUInt(8000).data, 1497 + 28);
+    long.data.set(ByteVector.fromLongLong((1n << 32n) + 8000n).data, 1497 + 32);
+    const file = await Mp4File.open(new ByteVectorStream(long));
+    expect(file.audioProperties()!.lengthInMilliseconds).toBe(536871912);
+  });
+
   it("testFreeForm", async () => {
     // C++: test_mp4.cpp – TestMP4::testFreeForm
     const { file, stream } = await openMutableMp4File("has-tags.m4a");
