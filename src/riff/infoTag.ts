@@ -14,33 +14,34 @@ const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
 /** Maps RIFF INFO chunk IDs to canonical property names used by {@link PropertyMap}. */
 const INFO_TO_PROPERTY: ReadonlyMap<string, string> = new Map([
-  ["INAM", "TITLE"],
-  ["IART", "ARTIST"],
   ["IPRD", "ALBUM"],
+  ["IENG", "ARRANGER"],
+  ["IART", "ARTIST"],
+  ["IBSU", "ARTISTWEBPAGE"],
+  ["IBPM", "BPM"],
   ["ICMT", "COMMENT"],
-  ["IGNR", "GENRE"],
-  ["ICRD", "DATE"],
-  ["IPRT", "TRACKNUMBER"],
-  ["ISFT", "ENCODER"],
-  ["ISBJ", "SUBTITLE"],
+  ["IMUS", "COMPOSER"],
   ["ICOP", "COPYRIGHT"],
-  ["IENG", "ENGINEER"],
+  ["ICRD", "DATE"],
+  ["PRT1", "DISCSUBTITLE"],
+  ["ITCH", "ENCODEDBY"],
+  ["ISFT", "ENCODING"],
+  ["IDIT", "ENCODINGTIME"],
+  ["IGNR", "GENRE"],
+  ["ISRC", "ISRC"],
+  ["IPUB", "LABEL"],
+  ["ILNG", "LANGUAGE"],
+  ["IWRI", "LYRICIST"],
+  ["IMED", "MEDIA"],
+  ["ISTR", "PERFORMER"],
+  ["ICNT", "RELEASECOUNTRY"],
+  ["IEDT", "REMIXER"],
+  ["INAM", "TITLE"],
+  ["IPRT", "TRACKNUMBER"],
 ]);
 
-/** Maps canonical property names to the preferred RIFF INFO chunk IDs used when writing. */
-const PROPERTY_TO_INFO: ReadonlyMap<string, string> = new Map([
-  ["TITLE", "INAM"],
-  ["ARTIST", "IART"],
-  ["ALBUM", "IPRD"],
-  ["COMMENT", "ICMT"],
-  ["GENRE", "IGNR"],
-  ["DATE", "ICRD"],
-  ["TRACKNUMBER", "IPRT"],
-  ["ENCODER", "ISFT"],
-  ["SUBTITLE", "ISBJ"],
-  ["COPYRIGHT", "ICOP"],
-  ["ENGINEER", "IENG"],
-]);
+/** Maps canonical property names to their native RIFF INFO chunk IDs. */
+const PROPERTY_TO_INFO = new Map([...INFO_TO_PROPERTY].map(([id, key]) => [key, id]));
 
 // =============================================================================
 // RiffInfoTag

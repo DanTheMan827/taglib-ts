@@ -18,6 +18,7 @@ import { AttachedPictureFrame, PictureType } from "./frames/attachedPictureFrame
 import { UniqueFileIdentifierFrame } from "./frames/uniqueFileIdentifierFrame.js";
 import { UnsynchronizedLyricsFrame } from "./frames/unsynchronizedLyricsFrame.js";
 import { UrlLinkFrame, UserUrlLinkFrame } from "./frames/urlLinkFrame.js";
+import { PodcastFrame } from "./frames/podcastFrame.js";
 import { genre as id3v1Genre } from "../id3v1/id3v1Genres.js";
 
 /**
@@ -26,7 +27,7 @@ import { genre as id3v1Genre } from "../id3v1/id3v1Genres.js";
  * @internal
  */
 export const frameIdToProperty = new Map<string, string>([
-  ["TIT1", "CONTENTGROUP"],
+  ["TIT1", "WORK"],
   ["TIT2", "TITLE"],
   ["TIT3", "SUBTITLE"],
   ["TPE1", "ARTIST"],
@@ -55,7 +56,7 @@ export const frameIdToProperty = new Map<string, string>([
   ["TSOP", "ARTISTSORT"],
   ["TLAN", "LANGUAGE"],
   ["WCOP", "COPYRIGHTURL"],
-  ["WOAF", "URL"],
+  ["WOAF", "FILEWEBPAGE"],
   ["WOAR", "ARTISTWEBPAGE"],
   ["TSSE", "ENCODING"],
   ["TKEY", "INITIALKEY"],
@@ -75,8 +76,62 @@ export const frameIdToProperty = new Map<string, string>([
   ["MVNM", "MOVEMENTNAME"],
   ["MVIN", "MOVEMENTNUMBER"],
   ["GRP1", "GROUPING"],
-  ["TIPL", "INVOLVEDPEOPLE"],
+  ["TDEN", "ENCODINGTIME"],
+  ["TDTG", "TAGGINGDATE"],
+  ["TOPE", "ORIGINALARTIST"],
+  ["TOWN", "OWNER"],
+  ["TPRO", "PRODUCEDNOTICE"],
+  ["TRSN", "RADIOSTATION"],
+  ["TRSO", "RADIOSTATIONOWNER"],
+  ["TSST", "DISCSUBTITLE"],
+  ["WOAS", "AUDIOSOURCEWEBPAGE"],
+  ["WORS", "RADIOSTATIONWEBPAGE"],
+  ["WPAY", "PAYMENTWEBPAGE"],
+  ["WPUB", "PUBLISHERWEBPAGE"],
+  ["PCST", "PODCAST"],
 ]);
+
+/** Native TXXX description aliases and involved-person role names. */
+const textAlias = new Map([
+  ["MUSICBRAINZ ALBUM ID", "MUSICBRAINZ_ALBUMID"],
+  ["MUSICBRAINZ ARTIST ID", "MUSICBRAINZ_ARTISTID"],
+  ["MUSICBRAINZ ALBUM ARTIST ID", "MUSICBRAINZ_ALBUMARTISTID"],
+  ["MUSICBRAINZ ALBUM RELEASE COUNTRY", "RELEASECOUNTRY"],
+  ["MUSICBRAINZ ALBUM STATUS", "RELEASESTATUS"],
+  ["MUSICBRAINZ ALBUM TYPE", "RELEASETYPE"],
+  ["MUSICBRAINZ RELEASE GROUP ID", "MUSICBRAINZ_RELEASEGROUPID"],
+  ["MUSICBRAINZ RELEASE TRACK ID", "MUSICBRAINZ_RELEASETRACKID"],
+  ["MUSICBRAINZ WORK ID", "MUSICBRAINZ_WORKID"],
+  ["ACOUSTID ID", "ACOUSTID_ID"],
+  ["ACOUSTID FINGERPRINT", "ACOUSTID_FINGERPRINT"],
+  ["MUSICIP PUID", "MUSICIP_PUID"],
+]);
+const textDescription = new Map([...textAlias].map(([name, key]) => [key, name]));
+const involvedPeople = new Map([
+  ["ARRANGER", "ARRANGER"],
+  ["ENGINEER", "ENGINEER"],
+  ["PRODUCER", "PRODUCER"],
+  ["DJ-MIX", "DJMIXER"],
+  ["MIX", "MIXER"],
+]);
+const involvedRole = new Map([...involvedPeople].map(([role, key]) => [key, role]));
+
+/** Convert a native credit frame to canonical metadata keys. */
+function creditProperties(frame: Id3v2Frame): PropertyMap | undefined {
+  if (!(frame instanceof TextIdentificationFrame)) return undefined;
+  const id = frame.header.frameId.toString(StringType.Latin1);
+  if (id !== "TIPL" && id !== "TMCL") return undefined;
+  const result = new PropertyMap();
+  const fields = frame.fieldList;
+  if (fields.length % 2 !== 0) return result;
+  for (let i = 0; i < fields.length; i += 2) {
+    const role = fields[i].toUpperCase();
+    const key = id === "TIPL" ? involvedPeople.get(role) : role && "PERFORMER:" + role;
+    if (!key) return new PropertyMap();
+    result.insert(key, fields[i + 1].split(","));
+  }
+  return result;
+}
 
 /**
  * Reverse mapping built from {@link frameIdToProperty}: property name → frame ID.
@@ -542,16 +597,25 @@ export class Id3v2Tag extends Tag {
 
     if (frame instanceof UserTextIdentificationFrame) {
       const values = frame.fieldList.slice(1);
-      return frame.description && values.length ? [frame.description.toUpperCase(), values] : undefined;
+      const description = frame.description.toUpperCase();
+      return description && values.length ? [textAlias.get(description) ?? description, values] : undefined;
     }
     if (frame instanceof UniqueFileIdentifierFrame &&
       frame.owner === "http://musicbrainz.org" && frame.identifier.length > 0) {
       return ["MUSICBRAINZ_TRACKID", [frame.identifier.toString(StringType.Latin1)]];
     }
-    if (frame instanceof CommentsFrame && frame.text) return ["COMMENT", [frame.text]];
-    if (frame instanceof UnsynchronizedLyricsFrame && frame.text) return ["LYRICS", [frame.text]];
-    if (frame instanceof UserUrlLinkFrame && frame.description && frame.url) {
-      return [frame.description.toUpperCase(), [frame.url]];
+    if (frame instanceof PodcastFrame) return ["PODCAST", []];
+    if (frame instanceof CommentsFrame && frame.text) {
+      const description = frame.description.toUpperCase();
+      return [!description || description === "COMMENT" ? "COMMENT" : "COMMENT:" + description, [frame.text]];
+    }
+    if (frame instanceof UnsynchronizedLyricsFrame && frame.text) {
+      const description = frame.description.toUpperCase();
+      return [!description || description === "LYRICS" ? "LYRICS" : "LYRICS:" + description, [frame.text]];
+    }
+    if (frame instanceof UserUrlLinkFrame && frame.url) {
+      const description = frame.description.toUpperCase();
+      return [!description || description === "URL" ? "URL" : "URL:" + description, [frame.url]];
     }
     if (propName && frame instanceof UrlLinkFrame && frame.url) return [propName, [frame.url]];
     if (propName && frame instanceof TextIdentificationFrame && frame.fieldList.length > 0) {
@@ -567,6 +631,12 @@ export class Id3v2Tag extends Tag {
   override properties(): PropertyMap {
     const map = new PropertyMap();
     for (const frame of this._frames) {
+      const credits = creditProperties(frame);
+      if (credits) {
+        if (credits.size) map.merge(credits);
+        else map.addUnsupportedData(frame.header.frameId.toString(StringType.Latin1));
+        continue;
+      }
       const property = this.frameProperty(frame);
       if (property) {
         map.insert(...property);
@@ -634,7 +704,27 @@ export class Id3v2Tag extends Tag {
       }
     }
 
+    for (const kind of ["TIPL", "TMCL"]) {
+      const entries = [...properties.entries()].filter(([key]) =>
+        kind === "TIPL" ? involvedRole.has(key) : key.startsWith("PERFORMER:"),
+      );
+      entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+      let retained = false;
+      for (const frame of this.frameListByFrameId(kind)) {
+        const existing = creditProperties(frame);
+        if (!retained && existing?.size === entries.length && entries.every(([k, v]) => equalValues(existing.get(k) ?? [], v))) {
+          retained = true;
+        } else this.removeFrame(frame);
+      }
+      if (!retained && entries.length) {
+        const frame = new TextIdentificationFrame(ByteVector.fromString(kind, StringType.Latin1));
+        frame.fieldList = entries.flatMap(([k, v]) => [involvedRole.get(k) ?? k.slice("PERFORMER:".length), v.join(",")]);
+        this.addFrame(frame);
+      }
+    }
+
     for (const [key, values] of properties.entries()) {
+      if (involvedRole.has(key) || key.startsWith("PERFORMER:")) continue;
       const group = groups.get(key) ?? [];
       const frameId = propertyToFrameId.get(key);
       // The native frame grouping handles TIPL/TMCL separately.
@@ -650,7 +740,9 @@ export class Id3v2Tag extends Tag {
       }
       if (preferred || values.length === 0) continue;
 
-      if (frameId?.startsWith("W") && frameId !== "WFED" && values.length === 1) {
+      if (frameId === "PCST") {
+        this.addFrame(new PodcastFrame());
+      } else if (frameId?.startsWith("W") && frameId !== "WFED" && values.length === 1) {
         const frame = new UrlLinkFrame(ByteVector.fromString(frameId, StringType.Latin1));
         frame.url = values[0];
         this.addFrame(frame);
@@ -661,13 +753,20 @@ export class Id3v2Tag extends Tag {
         );
         frame.fieldList = values.slice();
         this.addFrame(frame);
-      } else if (key === "COMMENT" && values.length === 1) {
+      } else if ((key === "COMMENT" || key.startsWith("COMMENT:")) && values.length === 1) {
         const frame = new CommentsFrame(Id3v2FrameFactory.instance.defaultTextEncoding);
+        if (key !== "COMMENT") frame.description = key.slice("COMMENT:".length);
         frame.text = values[0];
         this.addFrame(frame);
-      } else if (key === "LYRICS" && values.length === 1) {
+      } else if ((key === "LYRICS" || key.startsWith("LYRICS:")) && values.length === 1) {
         const frame = new UnsynchronizedLyricsFrame(Id3v2FrameFactory.instance.defaultTextEncoding);
+        if (key !== "LYRICS") frame.description = key.slice("LYRICS:".length);
         frame.text = values[0];
+        this.addFrame(frame);
+      } else if ((key === "URL" || key.startsWith("URL:")) && values.length === 1) {
+        const frame = new UserUrlLinkFrame(Id3v2FrameFactory.instance.defaultTextEncoding);
+        if (key !== "URL") frame.description = key.slice("URL:".length);
+        frame.url = values[0];
         this.addFrame(frame);
       } else if (key === "MUSICBRAINZ_TRACKID" && values.length === 1) {
         this.addFrame(new UniqueFileIdentifierFrame(
@@ -676,7 +775,7 @@ export class Id3v2Tag extends Tag {
         ));
       } else {
         const frame = new UserTextIdentificationFrame();
-        frame.fieldList = [key, ...values];
+        frame.fieldList = [textDescription.get(key) ?? key, ...values];
         this.addFrame(frame);
       }
     }

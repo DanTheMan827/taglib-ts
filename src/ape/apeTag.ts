@@ -256,6 +256,8 @@ const APE_TO_PROPERTY: ReadonlyMap<string, string> = new Map([
   // C++ TagLib writes REMIXER as "MIXARTIST" via setProperties(); accept both spellings.
   ["REMIXER", "REMIXER"],
   ["MIXARTIST", "REMIXER"],
+  ["MUSICBRAINZ_ALBUMSTATUS", "RELEASESTATUS"],
+  ["MUSICBRAINZ_ALBUMTYPE", "RELEASETYPE"],
   ["COMPILATION", "COMPILATION"],
   ["COPYRIGHT", "COPYRIGHT"],
   ["ENCODER", "ENCODER"],
@@ -270,15 +272,17 @@ const PROPERTY_TO_APE: ReadonlyMap<string, string> = new Map([
   ["GENRE", "GENRE"],
   ["DATE", "YEAR"],
   ["TRACKNUMBER", "TRACK"],
-  ["ALBUMARTIST", "ALBUMARTIST"],
-  ["DISCNUMBER", "DISCNUMBER"],
+  ["ALBUMARTIST", "ALBUM ARTIST"],
+  ["DISCNUMBER", "DISC"],
   ["COMPOSER", "COMPOSER"],
   ["SUBTITLE", "SUBTITLE"],
   ["ISRC", "ISRC"],
   ["LABEL", "LABEL"],
   ["CONDUCTOR", "CONDUCTOR"],
   ["LYRICS", "LYRICS"],
-  ["REMIXER", "REMIXER"],
+  ["REMIXER", "MIXARTIST"],
+  ["RELEASESTATUS", "MUSICBRAINZ_ALBUMSTATUS"],
+  ["RELEASETYPE", "MUSICBRAINZ_ALBUMTYPE"],
   ["COMPILATION", "COMPILATION"],
   ["COPYRIGHT", "COPYRIGHT"],
   ["ENCODER", "ENCODER"],
@@ -481,9 +485,9 @@ export class ApeTag extends Tag {
         map.addUnsupportedData(it.key);
         continue;
       }
-      const propName = APE_TO_PROPERTY.get(it.key.toUpperCase());
-      if (propName) {
-        map.replace(propName, [...it.values]);
+      const key = it.key.toUpperCase();
+      if (key) {
+        map.insert(APE_TO_PROPERTY.get(key) ?? key, [...it.values]);
       } else {
         map.addUnsupportedData(it.key);
       }
@@ -494,17 +498,9 @@ export class ApeTag extends Tag {
   override setProperties(props: PropertyMap): PropertyMap {
     const unsupported = new PropertyMap();
 
-    // Remove items for any property keys being set
-    for (const key of props.keys()) {
-      const apeKey = PROPERTY_TO_APE.get(key);
-      if (apeKey) {
-        this.removeItem(apeKey);
-      }
-    }
-
     for (const [key, values] of props.entries()) {
-      const apeKey = PROPERTY_TO_APE.get(key);
-      if (!apeKey) {
+      const apeKey = PROPERTY_TO_APE.get(key) ?? key;
+      if (!/^[ -~]{2,255}$/.test(apeKey) || ["ID3", "TAG", "OGGS", "MP+"].includes(apeKey)) {
         unsupported.replace(key, values);
         continue;
       }

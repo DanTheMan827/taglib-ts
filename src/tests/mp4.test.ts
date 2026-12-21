@@ -46,6 +46,24 @@ async function openMutableMp4File(filename: string): Promise<{ file: Mp4File; st
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("testFreeForm", async () => {
+    // C++: test_mp4.cpp – TestMP4::testFreeForm
+    const { file, stream } = await openMutableMp4File("has-tags.m4a");
+    const tag = file.tag()!;
+    expect(tag.item("----:com.apple.iTunes:iTunNORM")).toBeDefined();
+    tag.setItem("----:org.kde.TagLib:Foo", Mp4Item.fromStringList(["Bar"]));
+    const props = file.properties();
+    props.insert("COMMENT:SAMPLE", ["Baz"]);
+    expect(file.setProperties(props).size).toBe(0);
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("a86c1d9c2e45178f9cff554b908a9592c1a3e81727c14590701bd113661446e4");
+    const reopened = await Mp4File.open(stream);
+    expect(reopened.tag()!.item("----:org.kde.TagLib:Foo")?.toStringList()).toEqual(["Bar"]);
+    expect(reopened.properties().get("COMMENT:SAMPLE")).toEqual(["Baz"]);
+    expect(await reopened.save()).toBe(true);
+  });
+
   it("testKeyedMetadata", async () => {
     // C++: test_mp4.cpp – TestMP4::testKeyedMetadata
     const file = await openMp4File("keyed.m4a");

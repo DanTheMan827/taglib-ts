@@ -185,21 +185,15 @@ static void applyExtendedTagsViaProps(TagLib::Tag *tag) {
 }
 
 /**
- * Apply extended tags directly to an APEv2 tag using the item-level API
- * (addValue), bypassing setProperties() key translation.
- *
- * C++ TagLib's APETag::setProperties() remaps "ALBUMARTIST" -> "ALBUM ARTIST"
- * and "DISCNUMBER" -> "DISC".  taglib-ts writes those fields as "ALBUMARTIST"
- * and "DISCNUMBER" directly.  To produce byte-identical output we use the
- * same key names as taglib-ts.
+ * Apply extended properties through the native APEv2 mapping. Keeping the
+ * existing properties also keeps text metadata outside the edited fields.
  */
 static void applyExtendedAPETags(TagLib::APE::Tag *apeTag) {
-  apeTag->addValue(TagLib::String("ALBUMARTIST"),
-                   TagLib::String(ALBUMARTIST, TagLib::String::UTF8));
-  apeTag->addValue(TagLib::String("COMPOSER"),
-                   TagLib::String(COMPOSER, TagLib::String::UTF8));
-  apeTag->addValue(TagLib::String("DISCNUMBER"),
-                   TagLib::String(DISCNUMBER));
+  auto props = apeTag->properties();
+  props["ALBUMARTIST"] = {TagLib::String(ALBUMARTIST, TagLib::String::UTF8)};
+  props["COMPOSER"] = {TagLib::String(COMPOSER, TagLib::String::UTF8)};
+  props["DISCNUMBER"] = {TagLib::String(DISCNUMBER)};
+  apeTag->setProperties(props);
 }
 
 /**

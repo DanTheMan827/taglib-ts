@@ -768,7 +768,7 @@ function renderCovr(name: ByteVector, item: Mp4Item): ByteVector {
 
 function renderFreeForm(itemName: string, item: Mp4Item): ByteVector {
   const parts = itemName.split(":");
-  if (parts.length !== 3) return new ByteVector();
+  if (parts.length < 3) return new ByteVector();
 
   const data = new ByteVector();
   // mean atom
@@ -777,7 +777,7 @@ function renderFreeForm(itemName: string, item: Mp4Item): ByteVector {
   data.append(renderAtom("mean", meanPayload));
   // name atom
   const namePayload = ByteVector.fromUInt(0);
-  namePayload.append(ByteVector.fromString(parts[2], StringType.UTF8));
+  namePayload.append(ByteVector.fromString(parts.slice(2).join(":"), StringType.UTF8));
   data.append(renderAtom("name", namePayload));
 
   let type = item.atomDataType;

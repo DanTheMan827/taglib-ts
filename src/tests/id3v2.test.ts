@@ -78,6 +78,50 @@ function parseHeader(rawFrame: ByteVector, version = 4): Id3v2FrameHeader {
 }
 
 describe("ID3v2", () => {
+  it("testPropertyInterfaceDescriptions", () => {
+    // C++: test_id3v2.cpp – TestID3v2::testPropertyInterfaceDescriptions
+    const tag = new Id3v2Tag();
+    const props = new PropertyMap();
+    props.insert("COMMENT", ["a comment"]);
+    props.insert("LYRICS", ["la la la"]);
+    props.insert("URL", ["http://example.com"]);
+    props.insert("URL:HOMEPAGE", ["http://example.org"]);
+    expect(tag.setProperties(props).size).toBe(0);
+    expect(tag.frameListByFrameId("COMM").some(f => f instanceof CommentsFrame && f.description === "")).toBe(true);
+    expect(tag.frameListByFrameId("USLT").some(f => f instanceof UnsynchronizedLyricsFrame && f.description === "")).toBe(true);
+    const urls = tag.frameListByFrameId("WXXX");
+    expect(urls.some(f => f instanceof UserUrlLinkFrame && f.description === "")).toBe(true);
+    expect(urls.some(f => f instanceof UserUrlLinkFrame && f.description === "HOMEPAGE")).toBe(true);
+    expect(new Map(tag.properties().entries())).toEqual(new Map(props.entries()));
+    expect(createHash("sha256").update(tag.render().data).digest("hex"))
+      .toBe("d3d4a515fe4e9ae172016c9fda3a8e17db3a1c5cfe5bba73d6802a43442db4d5");
+  });
+
+  it("keeps legacy descriptions and uses TXXX for lists", () => {
+    // TypeScript-only test
+    const tag = new Id3v2Tag();
+    const lyric = new UnsynchronizedLyricsFrame(StringType.UTF8);
+    lyric.description = "LYRICS";
+    lyric.text = "words";
+    tag.addFrame(lyric);
+    const url = new UserUrlLinkFrame(StringType.UTF8);
+    url.description = "URL";
+    url.url = "https://example.com";
+    tag.addFrame(url);
+    expect(tag.properties().get("LYRICS")).toEqual(["words"]);
+    expect(tag.properties().get("URL")).toEqual(["https://example.com"]);
+    const props = new PropertyMap();
+    props.insert("LYRICS:CUSTOM", ["one"]);
+    props.insert("URL:LINK", ["https://example.org"]);
+    props.insert("LYRICS", ["a", "b"]);
+    props.insert("URL", ["https://a.example", "https://b.example"]);
+    expect(tag.setProperties(props).size).toBe(0);
+    expect(tag.frameListByFrameId("USLT")).toHaveLength(1);
+    expect(tag.frameListByFrameId("WXXX")).toHaveLength(1);
+    expect(tag.frameListByFrameId("TXXX")).toHaveLength(2);
+    expect(new Map(tag.properties().entries())).toEqual(new Map(props.entries()));
+  });
+
   it.each([0x20, 0])("reads iTunes v2.3 sort ID aliases padded with byte %s", async pad => {
     // TypeScript-only test. Native d6b32d8a read the same five compatibility values.
     const entries = [
