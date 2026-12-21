@@ -26,8 +26,9 @@ npm install @dantheman827/taglib-ts
 import { readTags } from '@dantheman827/taglib-ts/simpleApi.js';
 
 // Browser File picker
-const [file] = await showOpenFilePicker({ types: [{ accept: { 'audio/*': [] } }] });
-const tags = await readTags(await file.getFile());
+const [handle] = await showOpenFilePicker({ types: [{ accept: { 'audio/*': [] } }] });
+const file = await handle.getFile();
+const tags = await readTags(file);
 
 console.log(tags.title);                        // "Bohemian Rhapsody"
 console.log(tags.artist);                       // "Queen"

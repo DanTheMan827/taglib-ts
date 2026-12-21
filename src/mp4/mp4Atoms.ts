@@ -28,6 +28,14 @@ const MAX_MP4_ATOM_COUNT = 50000;
 // Mp4Atom
 // ---------------------------------------------------------------------------
 
+/**
+ * Test a decoded atom size against its header and containing scope.
+ * @internal
+ */
+export function fitsMp4AtomBounds(size: number, headerSize: number, available: number): boolean {
+  return Number.isSafeInteger(size) && size >= headerSize && size <= available;
+}
+
 export class Mp4Atom {
   name: string;
   offset: offset_t;
@@ -48,14 +56,18 @@ export class Mp4Atom {
    * @param stream - File stream.
    * @param depth - Current nesting depth.
    * @param budget - Total atom count shared with sibling and descendant parsers.
+   * @param parentEnd - End of the containing atom, or of the stream for root atoms.
    */
   static async parse(
     stream: IOStream, depth: number = 0, budget: { count: number } = { count: 0 },
+    parentEnd?: offset_t,
   ): Promise<Mp4Atom> {
     const atom = new Mp4Atom();
     atom.offset = await stream.tell();
+    const end = parentEnd ?? await stream.length();
+    const available = end - atom.offset;
 
-    if (++budget.count > MAX_MP4_ATOM_COUNT) {
+    if (++budget.count > MAX_MP4_ATOM_COUNT || available < 8) {
       await stream.seek(0, Position.End);
       return atom;
     }
@@ -68,27 +80,27 @@ export class Mp4Atom {
       return atom;
     }
 
+    atom.name = header.mid(4, 4).toString(StringType.Latin1);
     let size = header.toUInt();
 
     if (size === 0) {
-      // Atom extends to end of file
-      size = (await stream.length()) - atom.offset;
+      // A zero-sized atom consumes the rest of its containing scope.
+      size = available;
     } else if (size === 1) {
       // 64-bit extended size
-      const extSize = await stream.readBlock(8);
-      size = Number(extSize.toLongLong());
       atom.headerSize = 16;
+      const extSize = available >= 16 ? await stream.readBlock(8) : null;
+      size = extSize?.length === 8 ? Number(extSize.toLongLong()) : 0;
     }
 
-    if (size < 8 || size > (await stream.length()) - atom.offset) {
-      atom.name = "";
+    if (!fitsMp4AtomBounds(size, atom.headerSize, available)) {
       atom.length = 0;
       await stream.seek(0, Position.End);
       return atom;
     }
 
     atom.length = size;
-    atom.name = header.mid(4, 4).toString(StringType.Latin1);
+    const atomEnd = atom.offset + size;
 
     // "stem" is not parsed as a container (per C++ reference)
     if (atom.name === "stem") {
@@ -124,7 +136,7 @@ export class Mp4Atom {
           return atom;
         }
 
-        const child = await Mp4Atom.parse(stream, depth + 1, budget);
+        const child = await Mp4Atom.parse(stream, depth + 1, budget, atomEnd);
         atom.children.push(child);
         if (child.length === 0) return atom;
       }
@@ -205,7 +217,7 @@ export class Mp4Atoms {
     await stream.seek(0);
     const budget = { count: 0 };
     while ((await stream.tell()) + 8 <= end) {
-      const atom = await Mp4Atom.parse(stream, 0, budget);
+      const atom = await Mp4Atom.parse(stream, 0, budget, end);
       mp4Atoms.atoms.push(atom);
       if (atom.length === 0) break;
     }

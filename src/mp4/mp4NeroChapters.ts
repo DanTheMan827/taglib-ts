@@ -184,22 +184,11 @@ export class NeroChapters extends Mp4ChapterHolder {
       const oldLength = existingChpl.length;
       const delta = chplAtom.length - oldLength;
 
-      if (delta < 0) {
-        // Shrinking: update parent sizes BEFORE the replacement so that the
-        // moov atom's declared size never exceeds the remaining file space.
-        const parentPath = atoms.path("moov", "udta");
-        await updateParentSizes(stream, parentPath, delta);
-        await stream.insert(chplAtom, offset, oldLength);
-        const updatedAtoms = await parseAtoms(stream);
-        await updateChunkOffsets(stream, updatedAtoms, delta, offset);
-      } else if (delta > 0) {
-        await stream.insert(chplAtom, offset, oldLength);
-        const updatedAtoms = await parseAtoms(stream);
-        const parentPath = updatedAtoms.path("moov", "udta");
-        await updateParentSizes(stream, parentPath, delta);
-        await updateChunkOffsets(stream, updatedAtoms, delta, offset);
+      await stream.insert(chplAtom, offset, oldLength);
+      if (delta !== 0) {
+        await updateParentSizes(stream, atoms.path("moov", "udta"), delta);
+        await updateChunkOffsets(stream, atoms, delta, offset);
       }
-      // delta === 0: in-place replacement, no size changes needed
     } else {
       // Need to insert a new chpl atom
       const udtaPath = atoms.path("moov", "udta");
@@ -253,9 +242,7 @@ export class NeroChapters extends Mp4ChapterHolder {
 
     await stream.removeBlock(offset, length);
 
-    // Chunk offsets: re-parse now that sizes and content are consistent.
-    const updatedAtoms = await parseAtoms(stream);
-    await updateChunkOffsets(stream, updatedAtoms, -length, offset);
+    await updateChunkOffsets(stream, atoms, -length, offset);
 
     return true;
   }

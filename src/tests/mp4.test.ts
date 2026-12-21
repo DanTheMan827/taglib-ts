@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ByteVector } from "../byteVector.js";
-import { Mp4Atoms } from "../mp4/mp4Atoms.js";
+import { fitsMp4AtomBounds, Mp4Atom, Mp4Atoms } from "../mp4/mp4Atoms.js";
 import { renderAtom, updateParentSizes } from "../mp4/mp4AtomHelpers.js";
 import { describe, expect, it, vi } from "vitest";
 import { Mp4CoverArtFormat, Mp4Item } from "../mp4/mp4Tag.js";
@@ -85,6 +85,69 @@ function noTagsWith64BitMoov(removeUdta: boolean): ByteVector {
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("test64BitAtom", async () => {
+    // C++: test_mp4.cpp – TestMP4::test64BitAtom
+    const { file, stream } = await openMutableMp4File("64bit.mp4");
+    expect(file.tag()!.item("cpil")!.toBool()).toBe(true);
+    expect((await Mp4Atoms.create(stream)).atoms[0].length).toBe(85);
+    file.tag()!.setItem("pgap", Mp4Item.fromBool(true));
+    expect(await file.save()).toBe(true);
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("d83f33f9497abe60a8a9a180489c9b3b8c86084c5c34a447a9bf06b10d73cc3a");
+    const reopened = await Mp4File.open(stream);
+    expect(reopened.tag()!.item("cpil")!.toBool()).toBe(true);
+    expect(reopened.tag()!.item("pgap")!.toBool()).toBe(true);
+    expect((await Mp4Atoms.create(stream)).atoms[0].length).toBe(85 + 25 + 974);
+  });
+
+  it("testChildAtomExceedingParent", async () => {
+    // C++: test_mp4.cpp – TestMP4::testChildAtomExceedingParent
+    const { file, stream } = await openMutableMp4File("64bit.mp4");
+    file.tag()!.title = "OldTitle";
+    expect(await file.save()).toBe(true);
+    const reopened = await Mp4File.open(stream);
+    expect(reopened.isValid).toBe(true);
+    expect(reopened.tag()!.title).toBe("OldTitle");
+
+    expect(fitsMp4AtomBounds(16, 8, 16)).toBe(true);
+    expect(fitsMp4AtomBounds(17, 8, 16)).toBe(false);
+    // A bounded parser cannot even read a header when its scope has ended.
+    const end = await stream.length();
+    await stream.seek(end);
+    const spy = vi.spyOn(stream, "readBlock");
+    const noChild = await Mp4Atom.parse(stream, 1, { count: 0 }, end);
+    expect(noChild.length).toBe(0);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("ends a zero-sized final child at its own parent", async () => {
+    // TypeScript-only test
+    const leaf = ByteVector.fromUInt(0);
+    leaf.append(ByteVector.fromString("free"));
+    leaf.append(ByteVector.fromString("padding"));
+    const input = renderAtom("moov", leaf);
+    input.append(renderAtom("free", ByteVector.fromString("separate box")));
+    const atoms = await Mp4Atoms.create(new ByteVectorStream(input));
+    expect(atoms.atoms).toHaveLength(2);
+    expect(atoms.find("moov", "free")!.length).toBe(15);
+    expect(atoms.atoms[1].offset).toBe(23);
+  });
+
+  it("can grow and shrink a Nero chapter before saving again", async () => {
+    // TypeScript-only test
+    const stream = new ByteVectorStream(noTagsWith64BitMoov(true));
+    const writer = new NeroChapters();
+    for (const title of ["One", "A chapter title with a larger byte count", "End"]) {
+      writer.setChapters([{ startTime: 0, title }]);
+      expect(await writer.write(stream)).toBe(true);
+      const reopened = await Mp4File.open(stream);
+      expect(reopened.isValid).toBe(true);
+      expect(await reopened.neroChapters()).toEqual([{ startTime: 0, title }]);
+    }
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("865c98904fee567564e45774b3c870508b803bb41a61c796317aa2b1cb139db8");
+  });
+
   it("testSaveNewWith64BitParents", async () => {
     // C++: test_mp4.cpp – TestMP4::testSaveNewWith64BitParents
     for (const removeUdta of [false, true]) {
