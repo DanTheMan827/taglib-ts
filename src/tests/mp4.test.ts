@@ -46,6 +46,84 @@ async function openMutableMp4File(filename: string): Promise<{ file: Mp4File; st
 // ---------------------------------------------------------------------------
 
 describe("MP4", () => {
+  it("testKeyedMetadata", async () => {
+    // C++: test_mp4.cpp – TestMP4::testKeyedMetadata
+    const file = await openMp4File("keyed.m4a");
+    expect(file.isValid).toBe(true);
+    expect(file.tag()!.title).toBe("Call 17");
+    expect(file.tag()!.artist).toBe("Test caller");
+    expect(file.tag()!.album).toBe("Support calls");
+    expect(file.properties().get("ARTIST")).toEqual(["Test caller"]);
+  });
+
+  it("testKeyedMetadataSave", async () => {
+    // C++: test_mp4.cpp – TestMP4::testKeyedMetadataSave
+    const { file, stream } = await openMutableMp4File("keyed.m4a");
+    expect(await file.save()).toBe(true);
+    expect(stream.data().data).toEqual(Uint8Array.from(readTestData("keyed.m4a")));
+    const tag = file.tag()!;
+    tag.title = "Réunion";
+    tag.artist = "Another caller";
+    tag.album = "";
+    expect(await file.save()).toBe(true);
+    // Exact output from native TagLib 761c677 with the same fixture and edits.
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("a66d39ef2b1914546921f3aa93c880169ea08991c4a3cbee470e5d2b73f2d19a");
+    let reopened = (await Mp4File.open(stream)).tag()!;
+    expect(reopened.title).toBe("Réunion");
+    expect(reopened.artist).toBe("Another caller");
+    expect(reopened.album).toBe("");
+    tag.album = "Restored album";
+    expect(await file.save()).toBe(true);
+    // Exact output from native TagLib 761c677 with the same fixture and edits.
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("0eacee1a3a80651b159cb35db0daf0c90bd35597d9954db490a98b4928f4eaaa");
+    expect((await Mp4File.open(stream)).tag()!.album).toBe("Restored album");
+    expect(Buffer.from(stream.data().data).includes("session_id")).toBe(true);
+    expect(Buffer.from(stream.data().data).includes("case-17")).toBe(true);
+    const saved = stream.data().data.slice();
+    tag.track = 7;
+    expect(await file.save()).toBe(true);
+    expect(stream.data().data).toEqual(saved);
+    tag.comment = "Recorded meeting";
+    tag.genre = "Speech";
+    tag.year = 2026;
+    expect(await file.save()).toBe(true);
+    // Exact output from native TagLib 761c677 with the same fixture and edits.
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("f9ddc1d7e60249fbb33673205bba41cd5462e97405dad0656cc21ab3f29c921a");
+    reopened = (await Mp4File.open(stream)).tag()!;
+    expect(reopened.comment).toBe("Recorded meeting");
+    expect(reopened.genre).toBe("Speech");
+    expect(reopened.year).toBe(2026);
+    expect(reopened.track).toBe(0);
+    expect(Buffer.from(stream.data().data).includes("case-17")).toBe(true);
+  });
+
+  it("testKeyedMetadataAdd", async () => {
+    // C++: test_mp4.cpp – TestMP4::testKeyedMetadataAdd
+    const input = Buffer.from(readTestData("keyed.m4a"));
+    const at = input.indexOf("mdtaalbum");
+    expect(at).toBeGreaterThanOrEqual(0);
+    input.write("mdtaother", at);
+    const stream = new ByteVectorStream(input);
+    const file = await Mp4File.open(stream);
+    const tag = file.tag()!;
+    expect(tag.album).toBe("");
+    tag.album = "New album";
+    expect(await file.save()).toBe(true);
+    tag.title = "Another title";
+    expect(await file.save()).toBe(true);
+    // Exact output from native TagLib 761c677 with the same fixture and edits.
+    expect(createHash("sha256").update(stream.data().data).digest("hex"))
+      .toBe("9f2a87db16fd45f27a9f3f9a98cb1e81c05053a12b725ee462c911459f940864");
+    const reopened = (await Mp4File.open(stream)).tag()!;
+    expect(reopened.album).toBe("New album");
+    expect(reopened.title).toBe("Another title");
+    expect(Buffer.from(stream.data().data).includes("mdtaother")).toBe(true);
+    expect(Buffer.from(stream.data().data).includes("Support calls")).toBe(true);
+  });
+
   it("testFragmentedDuration", async () => {
     // C++: test_mp4.cpp – TestMP4::testFragmentedDuration
     const file = await openMp4File("fmp4.m4a");

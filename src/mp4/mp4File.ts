@@ -58,15 +58,14 @@ export class Mp4File extends File {
     if (!this.isValid) return false;
 
     this._atomsStale = true;
-    const tagOk = (await this._tag?.save()) ?? false;
+    if (!await this._tag?.save()) return false;
     const neroOk = this._neroChapters
       ? await this._neroChapters.saveIfModified(this._stream)
       : true;
-    const qtOk = this._qtChapters
+    if (!neroOk) return false;
+    return this._qtChapters
       ? await this._qtChapters.saveIfModified(this._stream)
       : true;
-
-    return tagOk && neroOk && qtOk;
   }
 
   // -- Convenience --

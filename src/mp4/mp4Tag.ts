@@ -900,10 +900,70 @@ function itemFromProperty(
 // Mp4Tag
 // ---------------------------------------------------------------------------
 
+/** Supported text keys, ordered as in the native tag map. */
+const KEYED_FIELDS = new Map([
+  ["cprt", "copyright"], ["desc", "description"], ["keyw", "keywords"],
+  ["\u00A9ART", "artist"], ["\u00A9alb", "album"], ["\u00A9cmt", "comment"],
+  ["\u00A9day", "creationdate"], ["\u00A9enc", "encoder"], ["\u00A9gen", "genre"],
+  ["\u00A9nam", "title"], ["\u00A9too", "software"], ["\u00A9wrt", "composer"],
+]);
+
+/** Read the one-based key table and report whether it can be extended safely. */
+async function readKeyedNames(
+  stream: IOStream,
+  meta: Mp4Atom,
+): Promise<{ names: Map<number, string>; count?: number } | null> {
+  const handler = meta.find("hdlr");
+  if (!handler || handler.length < 20) return null;
+  await stream.seek(handler.offset + 16);
+  if ((await stream.readBlock(4)).toString(StringType.Latin1) !== "mdta") return null;
+
+  const names = new Map<number, string>();
+  const keys = meta.find("keys");
+  if (!keys || keys.length < 16) return { names };
+  await stream.seek(keys.offset + 12);
+  const count = (await stream.readBlock(4)).toUInt();
+  const end = keys.offset + keys.length;
+  let pos = await stream.tell();
+  let i = 0;
+  for (; i < count && end - pos >= 8; ++i) {
+    await stream.seek(pos);
+    const header = await stream.readBlock(8);
+    const size = header.toUInt();
+    if (size < 8 || size > end - pos) break;
+    if (header.mid(4, 4).toString(StringType.Latin1) === "mdta" && size - 8 <= "com.apple.quicktime.creationdate".length) {
+      const key = (await stream.readBlock(size - 8)).toString(StringType.Latin1);
+      for (const [name, field] of KEYED_FIELDS) {
+        if (key === field || key === "com.apple.quicktime." + field) {
+          names.set(i + 1, name);
+          break;
+        }
+      }
+    }
+    pos += size;
+  }
+  return i === count && pos === end ? { names, count } : { names };
+}
+
+/** Convert a raw ilst FourCC to a one-based key index. */
+function keyIndex(name: string): number {
+  return ByteVector.fromString(name, StringType.Latin1).toUInt();
+}
+
+/** Capture item type, flags and content independently of the tag's mutable items. */
+function snapshotItem(name: string, item: Mp4Item): ByteVector {
+  const snapshot = ByteVector.fromUInt(item.type);
+  snapshot.append(ByteVector.fromUInt(item.atomDataType));
+  snapshot.append(item.render(name));
+  return snapshot;
+}
+
 export class Mp4Tag extends Tag {
   private _stream: IOStream;
   private _atoms: Mp4Atoms;
   private _items: Map<string, Mp4Item> = new Map();
+  /** Serialized snapshots let same-value edits preserve the original bytes. */
+  private _originalKeyedItems: Map<string, ByteVector> | null = null;
 
   private constructor(stream: IOStream, atoms: Mp4Atoms) {
     super();
@@ -913,17 +973,23 @@ export class Mp4Tag extends Tag {
 
   static async create(stream: IOStream, atoms: Mp4Atoms): Promise<Mp4Tag> {
     const tag = new Mp4Tag(stream, atoms);
-    const ilst = atoms.find("moov", "udta", "meta", "ilst");
+    const meta = atoms.find("moov", "udta", "meta");
+    const keyed = meta ? await readKeyedNames(stream, meta) : null;
+    const ilst = meta?.find("ilst");
     if (ilst) {
       for (const atom of ilst.children) {
+        const keyedName = keyed?.names.get(keyIndex(atom.name));
+        if (keyed && !keyedName) continue;
         await stream.seek(atom.offset + 8);
         const data = await stream.readBlock(atom.length - 8);
-        const [name, item] = parseItem(atom.name, data);
+        const [parsedName, item] = parseItem(atom.name, data);
+        const name = keyedName ?? parsedName;
         if (item.isValid() && !tag._items.has(name)) {
           tag._items.set(name, item);
         }
       }
     }
+    if (keyed) tag.snapshotKeyedItems();
     return tag;
   }
 
@@ -1128,6 +1194,7 @@ export class Mp4Tag extends Tag {
   }
 
   async save(): Promise<boolean> {
+    if (this._originalKeyedItems) return await this.saveKeyed(this._originalKeyedItems);
     let ilstData = new ByteVector();
     // Sort items alphabetically to match C++ TagLib::Map<String, Item> iteration order.
     const sortedItems = [...this._items.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
@@ -1156,8 +1223,92 @@ export class Mp4Tag extends Tag {
     return true;
   }
 
+  /** Remember the logical tag without canonicalizing untouched raw atoms. */
+  private snapshotKeyedItems(): void {
+    this._originalKeyedItems = new Map(
+      [...this._items].map(([name, item]) => [name, snapshotItem(name, item)]),
+    );
+  }
+
+  /** Save supported text edits while preserving unrelated keyed entries. */
+  private async saveKeyed(original: Map<string, ByteVector>): Promise<boolean> {
+    if (this._items.size === original.size &&
+      [...this._items].every(([name, item]) => item.isValid() && original.get(name)?.equals(snapshotItem(name, item)))) return true;
+
+    let path = this._atoms.path("moov", "udta", "meta", "ilst");
+    if (path.length !== 4) return false;
+    const table = await readKeyedNames(this._stream, path[2]);
+    if (!table || table.count === undefined) return false;
+
+    let count = table.count;
+    const indices = new Map<string, number>();
+    for (const [index, name] of table.names) {
+      if (!indices.has(name)) indices.set(name, index);
+    }
+    const changes = new Map<string, ByteVector>();
+    const extraKeys = new ByteVector();
+    for (const [name, field] of KEYED_FIELDS) {
+      const item = this._items.get(name);
+      if (!item) {
+        if (original.has(name)) changes.set(name, new ByteVector());
+        continue;
+      }
+      const rendered = item.render(name);
+      if (item.isValid() && original.get(name)?.equals(snapshotItem(name, item))) continue;
+      if (item.type !== Mp4ItemType.StringList || rendered.length < 8) return false;
+      if (!indices.has(name)) {
+        extraKeys.append(renderAtom("mdta", ByteVector.fromString(field, StringType.Latin1)));
+        indices.set(name, ++count);
+      }
+      changes.set(name, rendered.mid(8));
+    }
+    if (changes.size === 0) return true;
+
+    const ilst = new ByteVector();
+    const missing = new Map(changes);
+    for (const child of path[3].children) {
+      const name = table.names.get(keyIndex(child.name));
+      const data = name === undefined ? undefined : changes.get(name);
+      if (name !== undefined && data !== undefined) {
+        if (!data.isEmpty) ilst.append(renderAtom(child.name, data));
+        missing.delete(name);
+      } else {
+        if (child.length > 0xffffffff - ilst.length) return false;
+        await this._stream.seek(child.offset);
+        const raw = await this._stream.readBlock(child.length);
+        if (raw.length !== child.length) return false;
+        ilst.append(raw);
+      }
+    }
+    for (const [name, data] of missing) {
+      if (!data.isEmpty) ilst.append(renderAtom(ByteVector.fromUInt(indices.get(name)!), data));
+    }
+
+    if (!extraKeys.isEmpty) {
+      const keysPath = this._atoms.path("moov", "udta", "meta", "keys");
+      const keys = keysPath[3];
+      if (!keys || keys.length < 16 || keys.length > 0xffffffff - extraKeys.length) return false;
+      await this._stream.seek(keys.offset + 8);
+      const payload = await this._stream.readBlock(keys.length - 8);
+      if (payload.length !== keys.length - 8) return false;
+      const updated = payload.mid(0, 4);
+      updated.append(ByteVector.fromUInt(count));
+      updated.append(payload.mid(8));
+      updated.append(extraKeys);
+      await this.saveExisting(renderAtom("keys", updated), keysPath);
+      this._atoms.atoms = (await Mp4Atoms.create(this._stream)).atoms;
+      path = this._atoms.path("moov", "udta", "meta", "ilst");
+      if (path.length !== 4) return false;
+    }
+    await this.saveExisting(renderAtom("ilst", ilst), path);
+    this._atoms.atoms = (await Mp4Atoms.create(this._stream)).atoms;
+    this.snapshotKeyedItems();
+    return true;
+  }
+
   async strip(): Promise<boolean> {
     this._items.clear();
+    this._originalKeyedItems = null;
     const path = this._atoms.path("moov", "udta", "meta", "ilst");
     if (path.length === 4) {
       await this.saveExisting(new ByteVector(), path);
